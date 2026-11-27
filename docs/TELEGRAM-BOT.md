@@ -1,0 +1,155 @@
+# MARQ Telegram Bot — KLEF MARQ (@marq_ai)
+
+The bot connects the placement Telegram group to MARQ (https://marq.klef.me). It does two jobs:
+
+1. **Reads drive posts:** when faculty post a drive in the group, the bot reads it with AI. An approver confirms it, and the bot adds or updates it on MARQ.
+2. **Posts updates:** it sends daily drive-status updates to the group (Morning Update, Evening Digest, Last call, Weekly wins).
+
+Live since 27 Nov 2026 in **KLU - 2027 Marquee Enhancement Group → # General**.
+
+---
+
+## 1. How it works
+
+### Drive posts → MARQ
+
+```
+Faculty (group admin) posts a drive in # General   (text, forwarded mail, or just a job link)
+        │
+        ▼
+Bot reads it silently with AI (Gemini). Nothing is posted in the group.
+        │
+        ▼
+Each approver gets a private message:
+   🟢 New drive + new company: Google — Student Researcher, 2027
+        ⚠️ Missing: stipend / CTC
+   [✅ Approve]  [✏️ Add details]  [❌ Ignore]
+        │
+        ├─ ✅ Approve      → drive created or updated on MARQ, students notified in the app,
+        │                     bot reacts 👍 on the faculty post
+        ├─ ✏️ Add details  → approver replies e.g. "Stipend 50K, apply by 5 Dec"
+        │                     → bot re-reads with those details and refreshes the message
+        └─ ❌ Ignore       → nothing changes
+```
+
+- **Who is read:** only posts from **group admins** or **approvers**. Student messages are ignored.
+- **First tap wins:** when one approver taps a button, the other approver's message changes to "Approved by @…".
+- **Link-only posts:** the bot opens the link and reads that **one** job. It ignores other jobs listed on the same page.
+- **Matching:** this uses the same rules as the AI import on the Jobs page.
+  - "SDE I Intern", "SDE" and "SDE II" are three separate drives.
+  - Posting the same drive again shows "No change".
+- **Facts only:** the AI uses only what is written in the post or on the page. A package without an amount (e.g. "Paid internship") counts as missing.
+
+### Scheduled group posts
+
+All times are IST. Messages show **counts only, never names**.
+
+| Post | When | Content |
+|---|---|---|
+| ☀️ **Morning Update** | Daily, 8:30–10:00 AM | Drives closing within 3 days, plus the overall answered status |
+| 🌙 **Evening Digest** | Daily, 7:30–9:30 PM | The day's new and updated drives with applied / not applying / yet-to-answer counts (or "No new drives today"), the overall status, and the **answered-status Excel** |
+| 🔔 **Last call** | On a drive's **deadline day**, about 11:00 AM–1:30 PM | Only for drives that have a deadline, and only if someone hasn't answered |
+| 🏆 **Weekly wins** | Sunday evening | Offers, accepted offers, interview rounds, applications and new drives from the last 7 days. Zero values are left out, and nothing is posted if all are zero |
+
+- **Timing:** within each window, the post goes out when the group is active (4+ messages in 20 min). Otherwise it goes out near the end of the window.
+- **Deadlines** are dates only. The bot never shows or assumes a time of day.
+- **The group Excel** has these columns: Group (green / yellow / red), Reg No, Name, Batch, Answered, Out of. It has **no placement mail IDs**. Staff can get the full version from MARQ → Reports.
+- **Style:** one emoji in the heading only, with bold, italic and underline for structure.
+
+---
+
+## 2. Commands
+
+| Where | Command | Who | What it does |
+|---|---|---|---|
+| Private chat with @marq_ai | `/start` | Anyone | Approvers get "✅ You are a MARQ drive approver" (needed once, or the bot can't message them) |
+| Private chat | `@username` (one or more) | Approvers | Adds approvers; replies with the full list |
+| Private chat | `/approvers` | Approvers | Shows the list and who still needs to press Start |
+| Private chat | `/remove @username` | Approvers | Removes an approver who was added through the bot |
+| In the group / topic | `/marq_here` | Approvers | Sets where the scheduled posts go (bot reacts 👍). The message can be deleted afterwards |
+
+**Main approvers:** @Akhi_666 and @iSuryaPrakashh. They are set in Vercel and can't be removed from Telegram.
+
+---
+
+## 3. Setup (already done; kept for reference)
+
+1. **@BotFather**
+   - Bot **KLEF MARQ** (`@marq_ai`).
+   - `/setprivacy` → **Disable** (so it can read group messages).
+   - `/setjoingroups` → **Enable**.
+2. **Vercel → marq → Settings → Environment Variables** (Production):
+
+   | Variable | Purpose |
+   |---|---|
+   | `TELEGRAM_BOT_TOKEN` | Bot token from BotFather |
+   | `TELEGRAM_APPROVERS` | Main approvers, comma-separated, without `@` (`Akhi_666,iSuryaPrakashh`) |
+   | `TELEGRAM_TICK_SECRET` | Password for the scheduler |
+   | `GEMINI_API_KEY` | AI reading (shared with the Jobs page AI) |
+
+3. **GitHub → Akhilpanvi/Marq → Settings → Secrets → Actions:** `TELEGRAM_TICK_SECRET` (same value as in Vercel).
+4. **Webhook:** `npx tsx scripts/telegram.ts webhook https://marq.klef.me`
+5. **Group:**
+   1. Add @marq_ai. A normal member is fine as long as members can post.
+   2. An approver sends `/marq_here` in # General.
+
+---
+
+## 4. Moving parts
+
+| Piece | File |
+|---|---|
+| Bot logic: reading posts, approve / add details / ignore, approvers, `/marq_here` | `lib/telegram.ts` |
+| Scheduled posts: morning, evening, last call, weekly, Excel | `lib/telegram-digest.ts` |
+| AI import matching and saving (shared with the Jobs page) | `lib/drive-import.ts` |
+| AI reading of text and job pages | `lib/job-ai.ts`, `lib/ai.ts` |
+| Webhook (Telegram → MARQ) | `app/api/telegram/route.ts` → `https://marq.klef.me/api/telegram` |
+| Scheduler endpoint | `app/api/cron/telegram/route.ts` → `https://marq.klef.me/api/cron/telegram` |
+| 15-minute timer | `.github/workflows/telegram-tick.yml` (GitHub Actions) |
+| Helper script | `scripts/telegram.ts` |
+| Stored data | `TelegramPost` collection (each read post and its decision); `Setting` keys `telegram:*` (approver chats, added approvers, target group, activity, sent markers) |
+
+- **Security:** Telegram sends a secret header with every webhook call; the secret is derived from the bot token. The scheduler needs `Authorization: Bearer <TELEGRAM_TICK_SECRET>`.
+- **Run-once guarantee:** every scheduled post is claimed in the database first, so it goes out only once.
+
+---
+
+## 5. Maintenance
+
+```bash
+# Bot and webhook status
+npx tsx scripts/telegram.ts info
+
+# Point the bot at the live site (after a token change or local testing)
+npx tsx scripts/telegram.ts webhook https://marq.klef.me
+
+# Local testing against the LOCAL database (removes the webhook — set it again afterwards!)
+npx tsx scripts/telegram.ts poll
+
+# Post a message now (uses the database in .env.local)
+npx tsx scripts/telegram.ts tick morning | evening | weekly | lastcall | excel
+```
+
+**Change the main approvers:** edit `TELEGRAM_APPROVERS` in Vercel, then redeploy.
+
+**Move the posts to another group or topic:** send `/marq_here` there.
+
+**Rotate the bot token:**
+1. In @BotFather, run `/revoke`.
+2. Update `TELEGRAM_BOT_TOKEN` in Vercel and `.env.local`, then redeploy.
+3. Run the `webhook` command again (the webhook secret changes with the token).
+
+**Change the post times:** edit `WINDOWS` in `lib/telegram-digest.ts` (minutes after midnight, IST).
+
+---
+
+## 6. Troubleshooting
+
+| Problem | Check |
+|---|---|
+| Approver gets no private messages | They must send `/start` to @marq_ai. `/approvers` shows "has not pressed Start yet" |
+| A faculty post was ignored | The sender must be a **group admin**, and the post must look like a job (or contain a link). Posts from before the bot joined are not read |
+| "Couldn't open the job link" | The site blocks bots or needs a login (LinkedIn, Naukri…). Paste the job text instead |
+| `/marq_here` gives no 👍 | Only approvers (or an anonymous group admin) can use it. Run `scripts/telegram.ts info` to see webhook errors |
+| No daily posts | GitHub → Actions → **Telegram tick** should show green runs every ~15 min (scheduled runs can be a few minutes late). Opening `/api/cron/telegram` with the secret should return `{"done":[...]}`, not "no group set" |
+| Anything else | Vercel → marq → Logs. Each message logs one `telegram.message` line (no message text); failures log `telegram update failed` |
