@@ -130,6 +130,8 @@ export async function handleUpdate(u: Update) {
   if (u.callback_query) return onButton(u.callback_query)
   const m = u.message
   if (!m) return
+  // one line per message so problems can be traced in Vercel logs (no message text)
+  console.info(JSON.stringify({ event: 'telegram.message', chat: m.chat.type, user: m.from?.username ?? (m.sender_chat ? 'anonymous' : 'no-username'), approver: await isApprover(m.from), command: (m.text ?? '').startsWith('/') ? (m.text ?? '').split(/\s/)[0] : undefined }))
   if (m.chat.type === 'private') return onPrivate(m)
   if (m.chat.type === 'group' || m.chat.type === 'supergroup') return onGroupPost(m)
 }
@@ -154,10 +156,15 @@ async function onGroupPost(m: Message) {
   // remember when the group is chatting, so the daily posts land when people are reading
   await Setting.updateOne({ key: `telegram:activity:${m.chat.id}` }, { $push: { value: { $each: [Date.now()], $slice: -40 } } }, { upsert: true })
   if (/^\/marq_here(@\w+)?\b/.test(m.text ?? '')) {
-    if (!(await isApprover(m.from))) return
+    // an approver, or a group admin posting anonymously ("as the group")
+    if (!(await isApprover(m.from)) && !anonymousAdmin) {
+      await tg('sendMessage', { chat_id: m.chat.id, ...(m.message_thread_id && m.is_topic_message ? { message_thread_id: m.message_thread_id } : {}), reply_parameters: { message_id: m.message_id }, text: 'Only MARQ approvers can use /marq_here.' }).catch(() => null)
+      return
+    }
     const threadId = m.is_topic_message ? m.message_thread_id : undefined
     await Setting.updateOne({ key: 'telegram:target' }, { $set: { value: { chatId: m.chat.id, threadId, title: m.chat.title } } }, { upsert: true })
-    await tg('setMessageReaction', { chat_id: m.chat.id, message_id: m.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(() => null)
+    await tg('setMessageReaction', { chat_id: m.chat.id, message_id: m.message_id, reaction: [{ type: 'emoji', emoji: '👍' }] }).catch(e => console.error('telegram reaction failed', String(e)))
+    if (anonymousAdmin) return
     await tg('sendMessage', { chat_id: m.from!.id, text: `✅ Daily MARQ updates will be posted in “${m.chat.title ?? 'this group'}”${threadId ? ' (this topic)' : ''}.` }).catch(() => null)
     return
   }
