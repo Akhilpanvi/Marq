@@ -17,5 +17,5 @@ export async function proxy(req: NextRequest) {
 }
 
 export const config = {
-  matcher: ['/((?!_next/|brand/|api/health|api/cron/|icon.svg|marq-logo.svg|favicon.ico|robots.txt).*)'],
+  matcher: ['/((?!_next/|brand/|api/health|api/cron/|api/telegram|icon.svg|marq-logo.svg|favicon.ico|robots.txt).*)'],
 }

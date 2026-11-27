@@ -119,7 +119,9 @@ export async function endSession() {
 }
 
 export async function clientIp() {
-  const h = await headers()
+  // outside a request (scripts, the Telegram poller) there are no headers
+  const h = await Promise.resolve().then(() => headers()).catch(() => null)
+  if (!h) return undefined
   return h.get('x-real-ip') ?? h.get('x-forwarded-for')?.split(',')[0]?.trim() ?? undefined
 }
 

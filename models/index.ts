@@ -387,6 +387,34 @@ const feedbackSchema = new Schema(
 )
 export const Feedback = model('Feedback', feedbackSchema)
 
+/* Telegram: a faculty drive post in the group, read by AI and waiting for an approver (one per group message). */
+const telegramPostSchema = new Schema(
+  {
+    chatId: { type: Number, required: true },
+    messageId: { type: Number, required: true },
+    chatTitle: String,
+    fromId: Number,
+    fromName: String,
+    text: String,
+    model: String,
+    items: Mixed,
+    status: { type: String, enum: ['reading', 'pending', 'approved', 'ignored', 'nothing', 'failed'], default: 'reading', index: true },
+    note: String,
+    card: String,
+    source: String,
+    head: String,
+    extra: [String],
+    asks: [{ _id: false, chatId: Number, messageId: Number }],
+    dms: [{ _id: false, chatId: Number, messageId: Number }],
+    decidedBy: String,
+    decidedAt: Date,
+    result: String,
+  },
+  ts,
+)
+telegramPostSchema.index({ chatId: 1, messageId: 1 }, { unique: true })
+export const TelegramPost = model('TelegramPost', telegramPostSchema)
+
 const settingSchema = new Schema({ key: { type: String, required: true, unique: true }, value: Mixed }, ts)
 export const Setting = model('Setting', settingSchema)
 
