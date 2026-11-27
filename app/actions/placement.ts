@@ -4,8 +4,8 @@ import type { Types } from 'mongoose'
 import { assertStudentAccess, audit, can, currentUser, guard, rateLimit, studentScope, type Me } from '@/lib/auth'
 import { ACTIVE_DRIVES, alertArchivedDriveUpdate, answersFor, selectDrives } from '@/lib/drives'
 import { aiEnabled, AiError } from '@/lib/ai'
-import { draftJob, readJobPage } from '@/lib/job-ai'
-import { attempt, date, Invalid, link, list, need, num, oid, oneOf, str, type State } from '@/lib/form'
+import { draftJob, findDrives, readJobPage } from '@/lib/job-ai'
+import { attempt, date, Invalid, link, list, need, num, OID, oid, oneOf, str, type State } from '@/lib/form'
 import { appKey, DRIVE_CHOICES, driveChoice, driveLocked, EDIT_MINUTES, LOCK_MESSAGE, OFFERED } from '@/lib/placement'
 import { getStatuses } from '@/lib/settings'
 import { notifyStudents, notifyUsers } from '@/lib/notify'
@@ -315,5 +315,102 @@ export async function aiFillFromLinks(_: State, fd: FormData): Promise<State> {
     revalidatePath('/jobs')
     const remaining = (await aiFillCandidates()).length
     return { ok: `Filled ${filled}`, data: { filled, failed, remaining } }
+  })
+}
+
+/* ───────────── AI import: paste any text → create / update companies and drives ───────────── */
+
+const coKey = (n: string) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(careers?|carrers?|jobs|hiring|pvt|private|ltd|limited|inc|llc|llp|corp|corporation|technologies|technology|group|india)\b/g, ' ').replace(/careers?$|carrers?$/, '').replace(/\s+/g, '')
+const roleWords = (r: string) => new Set(r.toLowerCase().replace(/[^a-z0-9+]+/g, ' ').split(' ').filter(w => w && !['the', 'a', 'an', 'and', 'of', '-'].includes(w)))
+function sameRole(a: string, b: string) {
+  const x = a.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), y = b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+  if (x === y || x.includes(y) || y.includes(x)) return true
+  const A = roleWords(a), B = roleWords(b), both = [...A].filter(w => B.has(w)).length
+  return both / Math.min(A.size, B.size) >= 0.75
+}
+type PlanItem = {
+  key: string; company: string; companyId?: string; newCompany: boolean; role: string; jobId?: string; action: 'create' | 'update' | 'same'
+  set: Record<string, unknown>; changes: { field: string; from: string; to: string }[]
+}
+const show = (v: unknown) => (v == null || v === '' ? '—' : v instanceof Date ? v.toISOString().slice(0, 10) : Array.isArray(v) ? v.join(', ') : String(v))
+
+/** Step 1: read the text with AI and compare with MARQ. Nothing is saved. */
+export async function aiImportPlan(_: State, fd: FormData): Promise<State> {
+  return attempt(async () => {
+    const me = await guard('jobs.create')
+    if (!aiEnabled()) throw new Invalid('AI is not set up on this server.')
+    if (!(await rateLimit(`ai:${me._id}`, 30, 600))) throw new Invalid('Too many AI requests — try again in a few minutes.')
+    let found
+    try { found = await findDrives(str(fd, 'text', 30_000)) } catch (e) { if (e instanceof AiError) throw new Invalid(e.message); throw e }
+    const companies = await Company.find().select('name').lean()
+    const jobs = await Job.find({ status: { $in: ['open', 'closed', 'draft'] } }).lean()
+    const items: PlanItem[] = found.drives.map((d, i) => {
+      const co = companies.find(c => coKey(c.name) === coKey(d.company)) ?? companies.find(c => coKey(c.name).length >= 3 && (coKey(d.company).startsWith(coKey(c.name)) || coKey(c.name).startsWith(coKey(d.company))))
+      const job = co ? jobs.find(j => String(j.company) === String(co._id) && sameRole(j.role, d.role)) : undefined
+      const pkg = [d.stipend && `Stipend ${d.stipend}`, d.ctc && `CTC ${d.ctc}`].filter(Boolean).join(' · ')
+      // only what the text actually says; an existing drive keeps everything the text doesn't mention
+      const fields: Record<string, unknown> = { ctcText: pkg, ctc: d.ctcLpa ?? undefined, deadline: d.deadline ? new Date(`${d.deadline}T23:59:00+05:30`) : undefined, location: d.location, skills: d.skills.length ? d.skills : undefined, eligibility: d.eligibility, process: d.process, description: d.description, link: d.link }
+      const given = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== ''))
+      if (!job) return { key: String(i), company: co?.name ?? d.company, companyId: co ? String(co._id) : undefined, newCompany: !co, role: d.role, action: 'create' as const, set: { ...given, type: d.type || 'Full-time' }, changes: [] }
+      const changes = Object.entries(given)
+        .filter(([k, v]) => show((job as Record<string, unknown>)[k]) !== show(v))
+        .map(([k, v]) => ({ field: k, from: show((job as Record<string, unknown>)[k]), to: show(v) }))
+      const set = Object.fromEntries(changes.map(c => [c.field, given[c.field]]))
+      return { key: String(i), company: co!.name, companyId: String(co!._id), newCompany: false, role: job.role, jobId: String(job._id), action: changes.length ? 'update' as const : 'same' as const, set, changes }
+    })
+    await audit(me, 'jobs', 'job.aiImportRead', `${items.length} drives`, undefined, { model: found.model, create: items.filter(i => i.action === 'create').length, update: items.filter(i => i.action === 'update').length })
+    return { ok: `Found ${items.length} drive${items.length === 1 ? '' : 's'} — check and save.`, data: { items, model: found.model } }
+  })
+}
+
+/** Step 2: save what the staff ticked — new companies, new drives (published) and updates to existing drives. */
+export async function aiImportApply(_: State, fd: FormData): Promise<State> {
+  return attempt(async () => {
+    const me = await guard('jobs.create')
+    await guard('jobs.edit')
+    let items: PlanItem[]
+    try { items = JSON.parse(str(fd, 'items', 400_000)) } catch { throw new Invalid('The preview could not be read. Read the text again.') }
+    if (!Array.isArray(items) || !items.length) throw new Invalid('Tick at least one drive to save.')
+    const clean = (set: Record<string, unknown>) => {
+      const o: Record<string, unknown> = {}
+      const t = (k: string, max: number) => { if (typeof set[k] === 'string' && set[k]) o[k] = (set[k] as string).trim().slice(0, max) }
+      t('ctcText', 120); t('location', 160); t('eligibility', 2000); t('process', 2000); t('description', 5000)
+      if (typeof set.link === 'string' && /^https?:\/\//.test(set.link)) o.link = set.link.slice(0, 500)
+      if (typeof set.ctc === 'number' && set.ctc > 0 && set.ctc < 500) o.ctc = set.ctc
+      if (set.deadline && !isNaN(+new Date(set.deadline as string))) o.deadline = new Date(set.deadline as string)
+      if (Array.isArray(set.skills)) o.skills = (set.skills as unknown[]).map(String).map(x => x.trim().slice(0, 40)).filter(Boolean).slice(0, 15)
+      if (typeof set.type === 'string' && (JOB_TYPES as readonly string[]).includes(set.type)) o.type = set.type
+      return o
+    }
+    let companies = 0, created = 0, updated = 0
+    const newDrives: string[] = []
+    for (const it of items.slice(0, 60)) {
+      if (it.action === 'same') continue
+      if (it.action === 'update' && it.jobId && OID.test(it.jobId)) {
+        const before = await Job.findById(it.jobId).lean()
+        if (!before) continue
+        const set = clean(it.set)
+        if (!Object.keys(set).length) continue
+        await Job.updateOne({ _id: before._id }, { $set: set, $unset: { aiFields: 1 } })
+        await audit(me, 'jobs', 'job.update', before._id, before, { ...set, aiImport: true })
+        updated++
+      } else if (it.action === 'create') {
+        const name = String(it.company ?? '').trim().slice(0, 120), role = String(it.role ?? '').trim().slice(0, 120)
+        if (!name || !role) continue
+        let co = it.companyId && OID.test(it.companyId) ? await Company.findById(it.companyId).lean() : await Company.findOne({ name }).lean()
+        if (!co) { co = (await Company.create({ name })).toObject(); companies++; await audit(me, 'companies', 'company.create', co._id, undefined, { name, aiImport: true }) }
+        if (await Job.exists({ company: co._id, role })) continue // saved twice? never duplicate
+        const job = await Job.create({ company: co._id, role, status: 'open', skills: [], ...clean(it.set) })
+        await audit(me, 'jobs', 'job.create', job._id, undefined, { company: name, role, aiImport: true })
+        newDrives.push(`${name} — ${role}`)
+        created++
+      }
+    }
+    if (newDrives.length) {
+      const students = await Student.find({ status: 'active' }).distinct('_id')
+      await notifyStudents(students, { title: newDrives.length === 1 ? `New opportunity: ${newDrives[0]}` : `${newDrives.length} new opportunities on MARQ`, body: newDrives.slice(0, 6).join(' · ') + (newDrives.length > 6 ? ' …' : '') + ' — set your status on each.', link: '/me/jobs' })
+    }
+    for (const p of ['/jobs', '/me/jobs', '/placement', '/overview']) revalidatePath(p)
+    return { ok: `Saved: ${created} new drive${created === 1 ? '' : 's'}${companies ? ` (${companies} new compan${companies === 1 ? 'y' : 'ies'})` : ''}, ${updated} updated.${newDrives.length ? ' Students were notified.' : ''}` }
   })
 }

@@ -51,7 +51,13 @@ const mock = createServer((req, res) => {
       aiCalls.push({ model: j.model, input: String(j.input ?? '') })
       if (req.headers['x-goog-api-key'] !== 'test-key') { res.writeHead(401); return res.end('{}') }
       if (j.model === 'busy-model') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'busy-model is currently experiencing high demand', code: 'service_unavailable' } })) }
-      const draft = /Data Analyst/.test(j.input) ? DRAFTS.data : DRAFTS.payments
+      const draft = /list EVERY job opening/.test(j.input)
+        ? { drives: [
+            { company: 'Acme Corp', role: 'Software Engineer', stipend: '50K', ctc: '15L', ctcLpa: 15, deadline: '', location: '', type: '', skills: [], eligibility: '', process: '', description: '', link: '' },
+            { company: 'Initech', role: 'Backend Intern', stipend: '45K', ctc: '18L', ctcLpa: 18, deadline: '2026-12-20', location: 'Bengaluru', type: 'Internship', skills: ['Node.js'], eligibility: '', process: '', description: '', link: '' },
+            { company: 'Acme Corp Careers', role: 'QA Engineer', stipend: '', ctc: '9L', ctcLpa: 9, deadline: '', location: '', type: 'Full-time', skills: [], eligibility: '', process: '', description: '', link: '' },
+          ] }
+        : /Data Analyst/.test(j.input) ? DRAFTS.data : DRAFTS.payments
       res.writeHead(200, { 'content-type': 'application/json' })
       return res.end(JSON.stringify({ id: 'x', status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(draft) }] }] }))
     }
@@ -1175,6 +1181,40 @@ try {
     assert.equal(((await jobs.findOne({ _id: linkOnly.insertedId }))!.aiFields ?? []).length, 0)
     // keep later steps unaffected
     await jobs.deleteMany({ _id: { $in: [made._id, linkOnly.insertedId] } })
+  })
+
+  await step('AI import: paste any text → preview of new companies, new drives and updates → one Save creates / updates them and tells students', async () => {
+    const jobs = mongoose.connection.collection('jobs'), cos = mongoose.connection.collection('companies')
+    await sa.goto('/jobs')
+    await sa.getByRole('button', { name: 'Add / update with AI' }).click()
+    const d = dialog(sa)
+    await d.getByLabel('Text with companies and drives').fill('1 Acme Corp  Software Engineer  50K  15L\n2 Initech  Backend Intern  45K  18L  Bengaluru, apply by 20 Dec 2026\n3 Acme Corp Careers  QA Engineer  9L')
+    await d.getByRole('button', { name: 'Read with AI' }).click()
+    const plan = d.getByTestId('ai-import-plan')
+    await plan.waitFor({ timeout: 20_000 })
+    const row = (t: string) => plan.locator('li', { hasText: t })
+    await row('Software Engineer').getByText('Update').waitFor()
+    await row('Software Engineer').getByText(/Package: .*→ Stipend 50K · CTC 15L/).waitFor()
+    await row('Initech').getByText('New company').waitFor()
+    assert.equal(await row('QA Engineer').getByText('New company').count(), 0, '"Acme Corp Careers" is the existing Acme Corp')
+    await row('QA Engineer').getByText('New drive').waitFor()
+    await d.getByRole('button', { name: 'Save — 2 new, 1 update' }).click()
+    await toast(sa, /Saved: 2 new drives \(1 new company\), 1 updated\. Students were notified\./)
+    const acme = (await cos.findOne({ name: 'Acme Corp' }))!
+    const se = (await jobs.findOne({ company: acme._id, role: 'Software Engineer' }))!
+    assert.equal(se.ctcText, 'Stipend 50K · CTC 15L')
+    assert.equal(se.ctc, 15)
+    assert.deepEqual(se.skills, ['Java', 'DSA'], 'what the text did not mention is kept')
+    const initech = (await cos.findOne({ name: 'Initech' }))!
+    const be = (await jobs.findOne({ company: initech._id, role: 'Backend Intern' }))!
+    assert.equal(be.status, 'open'); assert.equal(be.location, 'Bengaluru'); assert.equal(be.type, 'Internship')
+    assert.ok(await jobs.findOne({ company: acme._id, role: 'QA Engineer' }))
+    assert.equal(await cos.countDocuments({ name: /Acme/ }), 1, 'no duplicate company')
+    await s1.goto('/notifications')
+    await s1.getByText('2 new opportunities on MARQ').first().waitFor()
+    // tidy up so later steps see the original data
+    await jobs.deleteMany({ role: { $in: ['Backend Intern', 'QA Engineer'] } })
+    await cos.deleteOne({ _id: initech._id })
   })
 
   await step('Every navigation page renders without server errors for Super Admin', async () => {

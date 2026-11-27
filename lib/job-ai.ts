@@ -84,3 +84,55 @@ export async function readJobPage(url: string): Promise<string> {
   if (text.replace(/\s/g, '').length < 200) throw new AiError('The job page has almost no readable text (it may need a browser or a login). Paste the job description instead.')
   return text
 }
+
+/* ───────────── AI import: any text → every company + drive in it ───────────── */
+
+export type FoundDrive = { company: string; role: string; stipend: string; ctc: string; ctcLpa: number | null; deadline: string; location: string; type: string; skills: string[]; eligibility: string; process: string; description: string; link: string }
+
+const MANY = {
+  type: 'object',
+  properties: {
+    drives: {
+      type: 'array',
+      items: {
+        type: 'object',
+        properties: {
+          company: { type: 'string', description: 'Company name exactly as written' },
+          role: { type: 'string', description: 'Job title / role as written' },
+          stipend: { type: 'string' }, ctc: { type: 'string' }, ctcLpa: { type: 'number', description: 'Lowest CTC in LPA, 0 if not stated' },
+          deadline: { type: 'string', description: 'YYYY-MM-DD only if a full date is given' }, location: { type: 'string' },
+          type: { type: 'string', enum: [...JOB_TYPES, ''] }, skills: { type: 'array', items: { type: 'string' } },
+          eligibility: { type: 'string' }, process: { type: 'string' }, description: { type: 'string', description: '1–3 sentences, only from the text' },
+          link: { type: 'string', description: 'Application / careers URL if written' },
+        },
+        required: ['company', 'role', 'stipend', 'ctc', 'ctcLpa', 'deadline', 'location', 'type', 'skills', 'eligibility', 'process', 'description', 'link'],
+      },
+    },
+  },
+  required: ['drives'],
+}
+
+/** Every job opening in the text (one per company + role). Only facts written in the text; blanks stay blank. */
+export async function findDrives(source: string): Promise<{ drives: FoundDrive[]; model: string }> {
+  const text = source.trim().slice(0, 30_000)
+  if (text.replace(/\s/g, '').length < 15) throw new AiError('Paste the text that mentions the companies and roles.')
+  const { data, model } = await aiJson<{ drives: FoundDrive[] }>(`You read text a placement officer pasted (an email, a job post, or a list/table of companies) and list EVERY job opening in it.
+Strict rules:
+- One entry per company + role. If a company has several roles, give one entry per role. If a row has no company name, it belongs to the company above it (tables often merge cells).
+- Use ONLY facts written in the text. Never guess, never add outside knowledge. Anything not written → "" / [] / 0.
+- Keep amounts exactly as written (e.g. "80K to 1.2L", "19L to 21L"); write ranges with "–". Fix obvious typos in role names only (e.g. "Enggineering" → "Engineering").
+- type: "Internship" for intern roles, "Internship + Full-time" if both, "Full-time" for full-time roles, "" if unclear.
+
+TEXT:
+"""${text}"""`, MANY, { budgetMs: 55_000, perTryMs: 50_000 })
+  const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
+  const drives = (Array.isArray(data?.drives) ? data.drives : []).map(d => ({
+    company: s(d.company, 120), role: s(d.role, 120), stipend: s(d.stipend, 60), ctc: s(d.ctc, 60),
+    ctcLpa: typeof d.ctcLpa === 'number' && d.ctcLpa > 0 && d.ctcLpa < 500 ? d.ctcLpa : null,
+    deadline: /^\d{4}-\d{2}-\d{2}$/.test(s(d.deadline, 10)) ? s(d.deadline, 10) : '', location: s(d.location, 160),
+    type: (JOB_TYPES as readonly string[]).includes(d.type) ? d.type : '', skills: Array.isArray(d.skills) ? d.skills.map(x => s(x, 40)).filter(Boolean).slice(0, 15) : [],
+    eligibility: s(d.eligibility, 1000), process: s(d.process, 500), description: s(d.description, 1500), link: /^https?:\/\//.test(s(d.link, 500)) ? s(d.link, 500) : '',
+  })).filter(d => d.company && d.role).slice(0, 60)
+  if (!drives.length) throw new AiError('No company + role was found in that text.')
+  return { drives, model }
+}

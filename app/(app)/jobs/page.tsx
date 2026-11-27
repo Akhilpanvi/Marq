@@ -12,6 +12,7 @@ import { JobFields } from '@/components/job-fields'
 import { aiFillCount, setJobArchived, deleteJob, saveJob } from '@/app/actions/placement'
 import { aiEnabled } from '@/lib/ai'
 import { AiFillLinks } from '@/components/ai-fill-links'
+import { AiImport } from '@/components/ai-import'
 import { ARCHIVE_DAYS } from '@/lib/drives'
 
 export const metadata = { title: 'Job Opportunities' }
@@ -41,6 +42,7 @@ export default async function JobsPage({ searchParams }: { searchParams: Promise
   return (
     <>
       <PageHeader title="Job Opportunities" description="Published opportunities appear in every student's portal and notify them.">
+        {aiOn && can(me, 'jobs.create') && can(me, 'jobs.edit') && <AiImport />}
         {can(me, 'jobs.edit') && <AiFillLinks count={await aiFillCount()} />}
         {can(me, 'jobs.create') && <Modal label={<><Plus className="size-4" />Publish opportunity</>} title="New opportunity" wide>{companies.length ? <ActionForm action={saveJob} submit="Save"><JobFields companies={companies} ai={aiOn} /></ActionForm> : <p className="text-sm text-muted">Add the company first under Companies.</p>}</Modal>}
       </PageHeader>
