@@ -1,6 +1,8 @@
 import type { Types } from 'mongoose'
 import Link from 'next/link'
-import { requirePage, scopedStudentIds } from '@/lib/auth'
+import { can, requirePage, scopedStudentIds } from '@/lib/auth'
+import { driveOptions } from '@/lib/drives'
+import { DriveAnalyticsDownload } from '@/components/drive-analytics-download'
 import { appMetrics } from '@/lib/app-metrics'
 import { OFFERED, REJECTED } from '@/lib/placement'
 import { pct } from '@/lib/format'
@@ -52,7 +54,9 @@ export default async function PlacementPage() {
 
   return (
     <>
-      <PageHeader title="Placement Analytics" description="Built from students’ drive status answers, applications and offers." />
+      <PageHeader title="Placement Analytics" description="Built from students’ drive status answers, applications and offers.">
+        {can(me, 'reports.export') && <DriveAnalyticsDownload options={await driveOptions()} />}
+      </PageHeader>
       <Grid>
         <Stat label="Students placed" value={placed.length} hint={`${pct(students ? (placed.length / students) * 100 : null)} of ${students}`} />
         <Stat label="Students with offers" value={offered.length} />

@@ -1,8 +1,10 @@
 import Link from 'next/link'
 import { FileSpreadsheet, FileText, Printer } from 'lucide-react'
-import { requirePage } from '@/lib/auth'
+import { can, requirePage } from '@/lib/auth'
 import { canReport, REPORTS } from '@/lib/reports'
 import { PageHeader } from '@/components/ui'
+import { driveOptions } from '@/lib/drives'
+import { DriveAnalyticsDownload } from '@/components/drive-analytics-download'
 
 export const metadata = { title: 'Reports' }
 
@@ -11,7 +13,9 @@ export default async function ReportsPage() {
   const available = Object.entries(REPORTS).filter(([k]) => canReport(me, k, false))
   return (
     <>
-      <PageHeader title="Reports" description="Every report respects your role and student scope. Downloads are recorded in the audit log." />
+      <PageHeader title="Reports" description="Every report respects your role and student scope. Downloads are recorded in the audit log.">
+        {can(me, 'reports.export') && can(me, 'applications.view') && <DriveAnalyticsDownload options={await driveOptions()} />}
+      </PageHeader>
       <div className="grid gap-4 md:grid-cols-2 xl:grid-cols-3">
         {available.map(([k, r]) => {
           const dl = canReport(me, k, true)

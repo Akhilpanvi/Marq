@@ -14,6 +14,6 @@ export async function GET(req: Request, { params }: { params: Promise<{ kind: st
   const name = `MARQ-${kind}-${stamp}`
   if (url.searchParams.get('format') === 'csv')
     return new Response(csv(report.columns, report.rows), { headers: { 'content-type': 'text/csv; charset=utf-8', 'content-disposition': `attachment; filename="${name}.csv"` } })
-  const body = await xlsx([{ name: report.title, columns: report.columns, rows: report.rows }, { name: 'About', columns: ['MARQ · Marquee Achievement & Readiness Quotient'], rows: [['Koneru Lakshmaiah Education Foundation (KL University)'], [`${report.title} — generated ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} by ${me!.name}`]] }])
+  const body = await xlsx([{ name: report.title, columns: report.columns, rows: report.rows, tones: report.tones }, { name: 'About', columns: ['MARQ · Marquee Achievement & Readiness Quotient'], rows: [['Koneru Lakshmaiah Education Foundation (KL University)'], [`${report.title} — generated ${new Date().toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })} by ${me!.name}`]] }])
   return new Response(body, { headers: { 'content-type': 'application/vnd.openxmlformats-officedocument.spreadsheetml.sheet', 'content-disposition': `attachment; filename="${name}.xlsx"` } })
 }

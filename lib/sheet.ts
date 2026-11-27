@@ -100,15 +100,36 @@ export const safeCell = (v: unknown) => {
   return /^[=+\-@\t\r]/.test(s) ? `'${s}` : s
 }
 
-export async function xlsx(sheets: { name: string; columns: string[]; rows: unknown[][] }[]) {
+const FILL = { green: 'FFC6EFCE', amber: 'FFFFEB9C', red: 'FFFFC7CE', grey: 'FFE7E6E6' } as const
+const INK = { green: 'FF006100', amber: 'FF9C5700', red: 'FF9C0006', grey: 'FF3F3F46' } as const
+type SheetSpec = { name: string; columns: string[]; rows: unknown[][]; tones?: { column: string; map: Record<string, keyof typeof FILL> } }
+
+export async function xlsx(sheets: SheetSpec[]) {
   const wb = new ExcelJS.Workbook()
   wb.creator = 'MARQ · KL University'
   for (const s of sheets) {
-    const ws = wb.addWorksheet(s.name.slice(0, 31))
-    ws.addRow(s.columns).font = { bold: true }
+    const ws = wb.addWorksheet(s.name.replace(/[:\\/?*[\]]/g, ' ').slice(0, 31))
+    const head = ws.addRow(s.columns)
+    head.eachCell(c => {
+      c.font = { bold: true, color: { argb: 'FFFFFFFF' } }
+      c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: 'FF8A1820' } }
+      c.alignment = { vertical: 'middle', wrapText: true }
+    })
+    head.height = 22
     s.rows.forEach(r => ws.addRow(r.map(v => (typeof v === 'number' ? v : safeCell(v)))))
-    ws.columns.forEach(c => (c.width = 18))
+    // colour one column by value (e.g. Group: green / yellow / red)
+    const ti = s.tones ? s.columns.indexOf(s.tones.column) + 1 : 0
+    if (ti) for (let i = 2; i <= ws.rowCount; i++) {
+      const c = ws.getRow(i).getCell(ti), t = s.tones!.map[String(c.value ?? '')]
+      if (t) { c.fill = { type: 'pattern', pattern: 'solid', fgColor: { argb: FILL[t] } }; c.font = { bold: true, color: { argb: INK[t] } } }
+    }
+    // widths from content
+    ws.columns.forEach((col, i) => {
+      const longest = Math.max(String(s.columns[i] ?? '').length, ...s.rows.slice(0, 500).map(r => String(r[i] ?? '').length))
+      col.width = Math.min(48, Math.max(9, longest + 2))
+    })
     ws.views = [{ state: 'frozen', ySplit: 1 }]
+    if (s.rows.length) ws.autoFilter = { from: { row: 1, column: 1 }, to: { row: 1 + s.rows.length, column: s.columns.length } }
   }
   return Buffer.from(await wb.xlsx.writeBuffer())
 }

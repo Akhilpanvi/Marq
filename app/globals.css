@@ -83,6 +83,13 @@ body { @apply bg-bg text-fg antialiased; }
 select.input { @apply pr-8; }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 
+/* coloured status badges in report tables (screen and print) */
+.tone { display: inline-block; border-radius: 9999px; padding: 1px 8px; font-weight: 600; white-space: nowrap; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
+.tone-green { background: #c6efce; color: #006100; }
+.tone-amber { background: #ffeb9c; color: #9c5700; }
+.tone-red { background: #ffc7ce; color: #9c0006; }
+.tone-grey { background: #e7e6e6; color: #3f3f46; }
+
 @media print {
   /* Paper is always light: undo the dark theme's colours (variables) whatever theme the screen was in. */
   :root, .dark {
@@ -99,7 +106,8 @@ dialog::backdrop { background: rgb(0 0 0 / 0.45); }
   main { max-width: none !important; padding: 0 !important; }
   .card { box-shadow: none; break-inside: avoid; background: #fff; }
   .print-flow { break-inside: auto !important; border: 0 !important; padding: 0 !important; background: #fff !important; }
-  .print-flow table { font-size: 10px; }
+  .print-flow table { font-size: 10px; width: 100%; }
+  .print-flow td { overflow-wrap: anywhere; }
   .report-page { break-inside: avoid; }
   .print-flow td, .print-flow th { padding: 3px 6px; }
   tr { break-inside: avoid; }

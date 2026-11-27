@@ -19,6 +19,7 @@ export default async function ReportView({ params, searchParams }: { params: Pro
   const tall = report.rows.some(r => r.some(v => String(v ?? '').length > 60))
   const per = tall ? ROWS_PER_PAGE_TALL : ROWS_PER_PAGE
   const pages = Array.from({ length: Math.max(1, Math.ceil(report.rows.length / per)) }, (_, i) => report.rows.slice(i * per, (i + 1) * per))
+  const toneCol = report.tones ? report.columns.indexOf(report.tones.column) : -1
   const generated = new Date().toLocaleString('en-IN', { dateStyle: 'medium', timeStyle: 'short', timeZone: 'Asia/Kolkata' })
   return (
     <>
@@ -51,7 +52,10 @@ export default async function ReportView({ params, searchParams }: { params: Pro
                   {rows.map((r, i) => (
                     <tr key={i}>
                       <td className="px-3 py-1.5 tabular-nums text-muted">{pi * per + i + 1}</td>
-                      {r.map((v, j) => <td key={j} className={`px-3 py-1.5 ${String(v ?? '').length <= 60 ? 'print:whitespace-nowrap' : ''}`}>{v ?? '—'}</td>)}
+                      {r.map((v, j) => {
+                        const t = j === toneCol ? report.tones?.map[String(v ?? '')] : undefined
+                        return <td key={j} className={`px-3 py-1.5 ${String(v ?? '').length <= 24 ? 'print:whitespace-nowrap' : ''}`}>{t ? <span className={`tone tone-${t}`}>{v}</span> : v ?? '—'}</td>
+                      })}
                     </tr>
                   ))}
                 </tbody>

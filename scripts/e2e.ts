@@ -3,7 +3,7 @@
 // Starts `next start` on :3200 with MONGODB_URI=…/marq_test, drops that DB first, and never touches marq_dev.
 import assert from 'node:assert/strict'
 import { spawn, execSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import mongoose from 'mongoose'
@@ -16,7 +16,10 @@ const PW = 'Correct-Horse-42'
 const SA = { email: 'sa@marq.test', pw: 'Super-Admin-Pass-1' }
 const tmp = mkdtempSync(join(tmpdir(), 'marq-e2e-'))
 const env = { ...process.env, MONGODB_URI: DB, APP_URL: BASE, NODE_ENV: 'production', PORT: String(PORT), SUPERADMIN_EMAIL: SA.email, SUPERADMIN_PASSWORD: SA.pw, SMTP_HOST: '', CRON_SECRET: 'test-cron', REGISTRATION_SHOW_LINK: 'true', LOGIN_RATE_LIMIT: '500' } as NodeJS.ProcessEnv
-const chrome = process.env.CHROME ?? join(homedir(), 'Library/Caches/ms-playwright/chromium_headless_shell-1234/chrome-headless-shell-mac-arm64/chrome-headless-shell')
+// whichever headless shell is installed (npx playwright-core install --only-shell chromium)
+const pw = join(homedir(), 'Library/Caches/ms-playwright')
+const shellDir = readdirSync(pw).filter(d => d.startsWith('chromium_headless_shell')).sort().at(-1) ?? ''
+const chrome = process.env.CHROME ?? join(pw, shellDir, readdirSync(join(pw, shellDir)).find(d => d.startsWith('chrome-')) ?? '', 'chrome-headless-shell')
 
 let passed = 0
 async function step(name: string, fn: () => Promise<void>) {

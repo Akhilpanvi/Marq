@@ -9,7 +9,9 @@ import { Application, Assessment, Job, AssessmentResult, Attendance, Batch, Codi
 import { PLATFORMS, PLATFORM_KEYS, platformPoints, targetFlag } from './coding-points'
 import type { Perm } from './rbac'
 
-export type Report = { title: string; columns: string[]; rows: (string | number | null)[][] }
+export type Tone = 'green' | 'amber' | 'red' | 'grey'
+/** `tones` colours one column's cells by their value (Excel fill, PDF/screen badge). */
+export type Report = { title: string; columns: string[]; rows: (string | number | null)[][]; tones?: { column: string; map: Record<string, Tone> } }
 type Def = { title: string; description: string; perm: Perm; build: (me: Me, p: URLSearchParams) => Promise<Report> }
 
 const r1 = (n: number | null | undefined) => (n == null ? null : Math.round(n * 10) / 10)
@@ -129,6 +131,7 @@ export const REPORTS: Record<string, Def> = {
       return {
         title: `Answered drive status — ${pick.label}`,
         columns: ['Group', 'Registration No', 'Name', 'Placement Mail ID', 'Batch', 'Answered', 'Out of'],
+        tones: { column: 'Group', map: { 'All answered': 'green', 'Partly answered': 'amber', 'Not answered yet': 'red' } },
         rows: rows.map(r => { const s = batch.get(r.id); return [answerGroup(r.n, total), r.regNo, r.name, s?.personalEmail ?? '', s?.batch?.name ?? '', r.n, total] }),
       }
     },
