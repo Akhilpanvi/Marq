@@ -5,7 +5,8 @@ import { Sparkles, X } from 'lucide-react'
 import { aiImportApply, aiImportPlan } from '@/app/actions/placement'
 import { toast } from './toast'
 
-type Item = { key: string; company: string; newCompany: boolean; role: string; action: 'create' | 'update' | 'same'; changes: { field: string; from: string; to: string }[]; set: Record<string, unknown> }
+type Diff = { field: string; from: string; to: string }
+type Item = { key: string; company: string; newCompany: boolean; role: string; jobId?: string; action: 'create' | 'update' | 'same'; changes: Diff[]; set: Record<string, unknown>; similar?: { jobId: string; role: string; set: Record<string, unknown>; changes: Diff[] } }
 /** dates as YYYY-MM-DD, lists joined, long text shortened */
 const short = (v: unknown) => {
   if (v instanceof Date) return v.toISOString().slice(0, 10)
@@ -22,9 +23,12 @@ export function AiImport() {
   const [text, setText] = useState('')
   const [items, setItems] = useState<Item[] | null>(null)
   const [picked, setPicked] = useState<Set<string>>(new Set())
+  const [instead, setInstead] = useState<Set<string>>(new Set()) // items staff chose to apply to the similar existing drive
   const [error, setError] = useState('')
   const [pending, start] = useTransition()
-  const reset = () => { setItems(null); setPicked(new Set()); setError('') }
+  const reset = () => { setItems(null); setPicked(new Set()); setInstead(new Set()); setError('') }
+  /** what will actually be saved for an item: itself, or an update of the similar drive if staff ticked that */
+  const final = (it: Item): Item => (instead.has(it.key) && it.similar ? { ...it, action: it.similar.changes.length ? 'update' : 'same', jobId: it.similar.jobId, role: it.similar.role, set: it.similar.set, changes: it.similar.changes, newCompany: false } : it)
 
   const read = () => start(async () => {
     setError('')
@@ -36,7 +40,7 @@ export function AiImport() {
     setPicked(new Set(list.filter(i => i.action !== 'same').map(i => i.key)))
   })
   const save = () => start(async () => {
-    const fd = new FormData(); fd.set('items', JSON.stringify(items!.filter(i => picked.has(i.key))))
+    const fd = new FormData(); fd.set('items', JSON.stringify(items!.filter(i => picked.has(i.key)).map(final)))
     const r = await aiImportApply(null, fd)
     if (r?.error) { setError(r.error); toast(r.error, 'error'); return }
     toast(r!.ok!)
@@ -47,7 +51,7 @@ export function AiImport() {
     ? <span className="rounded-full bg-zinc-500/15 px-2 py-0.5 text-xs text-muted">No change</span>
     : it.action === 'update' ? <span className="rounded-full bg-amber-500/15 px-2 py-0.5 text-xs font-semibold text-amber-700 dark:text-amber-300">Update</span>
     : <>{it.newCompany && <span className="rounded-full bg-indigo-500/15 px-2 py-0.5 text-xs font-semibold text-indigo-700 dark:text-indigo-300">New company</span>}<span className="rounded-full bg-emerald-500/15 px-2 py-0.5 text-xs font-semibold text-emerald-700 dark:text-emerald-300">New drive</span></>
-  const n = { create: items?.filter(i => i.action === 'create' && picked.has(i.key)).length ?? 0, update: items?.filter(i => i.action === 'update' && picked.has(i.key)).length ?? 0 }
+  const n = { create: items?.map(final).filter(i => i.action === 'create' && picked.has(i.key)).length ?? 0, update: items?.map(final).filter(i => i.action === 'update' && picked.has(i.key)).length ?? 0 }
 
   return (
     <>
@@ -72,18 +76,24 @@ export function AiImport() {
             <>
               <p className="text-sm text-muted">Untick anything you don’t want. Only what the text says is used — existing drives keep everything else.</p>
               <ul className="space-y-2" data-testid="ai-import-plan">
-                {items.map(it => (
+                {items.map(orig => { const it = final(orig); return (
                   <li key={it.key} className={`rounded-xl border p-3 ${picked.has(it.key) ? 'border-accent/50 bg-accent-soft/30' : 'border-line'}`}>
-                    <label className="flex cursor-pointer items-start gap-3">
+                    <div className="flex items-start gap-3">
                       <input type="checkbox" className="mt-1 size-4 shrink-0" checked={picked.has(it.key)} disabled={it.action === 'same'} onChange={() => toggle(it.key)} aria-label={`${it.company} — ${it.role}`} />
                       <span className="min-w-0 flex-1">
                         <span className="flex flex-wrap items-center gap-2"><b>{it.company}</b><span className="text-muted">·</span><span>{it.role}</span>{badge(it)}</span>
                         {it.action === 'update' && <span className="mt-1 block text-xs text-muted">{it.changes.map(c => <span key={c.field} className="mr-3 inline-block">{FIELD[c.field] ?? c.field}: <s>{c.from}</s> → <b className="text-fg">{c.to}</b></span>)}</span>}
+                        {orig.similar && (
+                          <span className="mt-1.5 flex flex-wrap items-center gap-2 rounded-lg bg-amber-500/10 px-2 py-1 text-xs" data-testid="ai-similar">
+                            <span>Similar existing drive: <b>{orig.similar.role}</b>.</span>
+                            <label className="flex items-center gap-1.5 font-medium"><input type="checkbox" className="size-3.5" checked={instead.has(it.key)} onChange={() => setInstead(p => { const n = new Set(p); n.has(it.key) ? n.delete(it.key) : n.add(it.key); return n })} />Update “{orig.similar.role}” instead</label>
+                          </span>
+                        )}
                         {it.action === 'create' && <span className="mt-1 block text-xs text-muted">{Object.entries(it.set).filter(([k]) => k !== 'type').map(([k, v]) => `${FIELD[k] ?? k}: ${short(v)}`).join(' · ') || 'Only the company and role were in the text.'}</span>}
                       </span>
-                    </label>
+                    </div>
                   </li>
-                ))}
+                ) })}
               </ul>
               {error && <p role="alert" className="text-sm text-red-600">{error}</p>}
             </>

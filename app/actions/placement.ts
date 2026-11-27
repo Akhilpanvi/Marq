@@ -322,15 +322,21 @@ export async function aiFillFromLinks(_: State, fd: FormData): Promise<State> {
 
 const coKey = (n: string) => n.toLowerCase().replace(/[^a-z0-9]+/g, ' ').replace(/\b(careers?|carrers?|jobs|hiring|pvt|private|ltd|limited|inc|llc|llp|corp|corporation|technologies|technology|group|india)\b/g, ' ').replace(/careers?$|carrers?$/, '').replace(/\s+/g, '')
 const roleWords = (r: string) => new Set(r.toLowerCase().replace(/[^a-z0-9+]+/g, ' ').split(' ').filter(w => w && !['the', 'a', 'an', 'and', 'of', '-'].includes(w)))
-function sameRole(a: string, b: string) {
-  const x = a.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim(), y = b.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
-  if (x === y || x.includes(y) || y.includes(x)) return true
+const roleKey = (r: string) => r.toLowerCase().replace(/[^a-z0-9]+/g, ' ').trim()
+/** Same drive only when the role is the same (case, spaces and punctuation ignored): "SDE", "SDE I Intern" and "SDE II" are different drives. */
+const sameRole = (a: string, b: string) => roleKey(a) === roleKey(b)
+/** Close but not the same (one contains the other, or most words shared) — offered to staff as "update that instead?", never applied on its own. */
+function similarRole(a: string, b: string) {
+  const x = roleKey(a), y = roleKey(b)
+  if (x.includes(y) || y.includes(x)) return true
   const A = roleWords(a), B = roleWords(b), both = [...A].filter(w => B.has(w)).length
   return both / Math.min(A.size, B.size) >= 0.75
 }
+type Diff = { field: string; from: string; to: string }
 type PlanItem = {
   key: string; company: string; companyId?: string; newCompany: boolean; role: string; jobId?: string; action: 'create' | 'update' | 'same'
-  set: Record<string, unknown>; changes: { field: string; from: string; to: string }[]
+  set: Record<string, unknown>; changes: Diff[]
+  similar?: { jobId: string; role: string; set: Record<string, unknown>; changes: Diff[] } // a close existing drive staff may choose to update instead
 }
 const show = (v: unknown) => (v == null || v === '' ? '—' : v instanceof Date ? v.toISOString().slice(0, 10) : Array.isArray(v) ? v.join(', ') : String(v))
 
@@ -347,15 +353,20 @@ export async function aiImportPlan(_: State, fd: FormData): Promise<State> {
     const items: PlanItem[] = found.drives.map((d, i) => {
       const co = companies.find(c => coKey(c.name) === coKey(d.company)) ?? companies.find(c => coKey(c.name).length >= 3 && (coKey(d.company).startsWith(coKey(c.name)) || coKey(c.name).startsWith(coKey(d.company))))
       const job = co ? jobs.find(j => String(j.company) === String(co._id) && sameRole(j.role, d.role)) : undefined
+      const near = !job && co ? jobs.find(j => String(j.company) === String(co._id) && similarRole(j.role, d.role)) : undefined
       const pkg = [d.stipend && `Stipend ${d.stipend}`, d.ctc && `CTC ${d.ctc}`].filter(Boolean).join(' · ')
       // only what the text actually says; an existing drive keeps everything the text doesn't mention
       const fields: Record<string, unknown> = { ctcText: pkg, ctc: d.ctcLpa ?? undefined, deadline: d.deadline ? new Date(`${d.deadline}T23:59:00+05:30`) : undefined, location: d.location, skills: d.skills.length ? d.skills : undefined, eligibility: d.eligibility, process: d.process, description: d.description, link: d.link }
       const given = Object.fromEntries(Object.entries(fields).filter(([, v]) => v !== undefined && v !== ''))
-      if (!job) return { key: String(i), company: co?.name ?? d.company, companyId: co ? String(co._id) : undefined, newCompany: !co, role: d.role, action: 'create' as const, set: { ...given, type: d.type || 'Full-time' }, changes: [] }
-      const changes = Object.entries(given)
-        .filter(([k, v]) => show((job as Record<string, unknown>)[k]) !== show(v))
-        .map(([k, v]) => ({ field: k, from: show((job as Record<string, unknown>)[k]), to: show(v) }))
-      const set = Object.fromEntries(changes.map(c => [c.field, given[c.field]]))
+      const diff = (j: Record<string, unknown>) => {
+        const changes = Object.entries(given).filter(([k, v]) => show(j[k]) !== show(v)).map(([k, v]) => ({ field: k, from: show(j[k]), to: show(v) }))
+        return { changes, set: Object.fromEntries(changes.map(c => [c.field, given[c.field]])) }
+      }
+      if (!job) return {
+        key: String(i), company: co?.name ?? d.company, companyId: co ? String(co._id) : undefined, newCompany: !co, role: d.role, action: 'create' as const, set: { ...given, type: d.type || 'Full-time' }, changes: [],
+        ...(near ? { similar: { jobId: String(near._id), role: near.role, ...diff(near as Record<string, unknown>) } } : {}),
+      }
+      const { changes, set } = diff(job as Record<string, unknown>)
       return { key: String(i), company: co!.name, companyId: String(co!._id), newCompany: false, role: job.role, jobId: String(job._id), action: changes.length ? 'update' as const : 'same' as const, set, changes }
     })
     await audit(me, 'jobs', 'job.aiImportRead', `${items.length} drives`, undefined, { model: found.model, create: items.filter(i => i.action === 'create').length, update: items.filter(i => i.action === 'update').length })

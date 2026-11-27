@@ -55,6 +55,7 @@ const mock = createServer((req, res) => {
         ? { drives: [
             { company: 'Acme Corp', role: 'Software Engineer', stipend: '50K', ctc: '15L', ctcLpa: 15, deadline: '', location: '', type: '', skills: [], eligibility: '', process: '', description: '', link: '' },
             { company: 'Initech', role: 'Backend Intern', stipend: '45K', ctc: '18L', ctcLpa: 18, deadline: '2026-12-20', location: 'Bengaluru', type: 'Internship', skills: ['Node.js'], eligibility: '', process: '', description: '', link: '' },
+            { company: 'Acme Corp', role: 'Software Engineer II', stipend: '', ctc: '30L', ctcLpa: 30, deadline: '', location: '', type: 'Full-time', skills: [], eligibility: '', process: '', description: '', link: '' },
             { company: 'Acme Corp Careers', role: 'QA Engineer', stipend: '', ctc: '9L', ctcLpa: 9, deadline: '', location: '', type: 'Full-time', skills: [], eligibility: '', process: '', description: '', link: '' },
           ] }
         : /Data Analyst/.test(j.input) ? DRAFTS.data : DRAFTS.payments
@@ -1193,13 +1194,20 @@ try {
     const plan = d.getByTestId('ai-import-plan')
     await plan.waitFor({ timeout: 20_000 })
     const row = (t: string) => plan.locator('li', { hasText: t })
-    await row('Software Engineer').getByText('Update').waitFor()
-    await row('Software Engineer').getByText(/Package: .*→ Stipend 50K · CTC 15L/).waitFor()
+    const seRow = plan.locator('li', { hasText: 'Software Engineer' }).filter({ hasNotText: 'Software Engineer II' })
+    await seRow.getByText('Update', { exact: true }).waitFor()
+    await seRow.getByText(/Package: .*→ Stipend 50K · CTC 15L/).waitFor()
     await row('Initech').getByText('New company').waitFor()
     assert.equal(await row('QA Engineer').getByText('New company').count(), 0, '"Acme Corp Careers" is the existing Acme Corp')
     await row('QA Engineer').getByText('New drive').waitFor()
-    await d.getByRole('button', { name: 'Save — 2 new, 1 update' }).click()
-    await toast(sa, /Saved: 2 new drives \(1 new company\), 1 updated\. Students were notified\./)
+    // a close-but-different role ("Software Engineer II" vs the existing "Software Engineer") is a NEW drive, only suggested as an update
+    const se2 = plan.locator('li', { hasText: 'Software Engineer II' })
+    await se2.getByText('New drive').waitFor()
+    await se2.getByTestId('ai-similar').getByText('Similar existing drive: Software Engineer').waitFor()
+    assert.equal(await se2.getByText('Update', { exact: true }).count(), 0, 'SE II is not an update')
+    await d.getByRole('button', { name: 'Save — 3 new, 1 update' }).click()
+    await toast(sa, /Saved: 3 new drives \(1 new company\), 1 updated\. Students were notified\./)
+    assert.ok(await jobs.findOne({ role: 'Software Engineer II' }), 'SE II created as its own drive')
     const acme = (await cos.findOne({ name: 'Acme Corp' }))!
     const se = (await jobs.findOne({ company: acme._id, role: 'Software Engineer' }))!
     assert.equal(se.ctcText, 'Stipend 50K · CTC 15L')
@@ -1211,9 +1219,9 @@ try {
     assert.ok(await jobs.findOne({ company: acme._id, role: 'QA Engineer' }))
     assert.equal(await cos.countDocuments({ name: /Acme/ }), 1, 'no duplicate company')
     await s1.goto('/notifications')
-    await s1.getByText('2 new opportunities on MARQ').first().waitFor()
+    await s1.getByText('3 new opportunities on MARQ').first().waitFor()
     // tidy up so later steps see the original data
-    await jobs.deleteMany({ role: { $in: ['Backend Intern', 'QA Engineer'] } })
+    await jobs.deleteMany({ role: { $in: ['Backend Intern', 'QA Engineer', 'Software Engineer II'] } })
     await cos.deleteOne({ _id: initech._id })
   })
 
