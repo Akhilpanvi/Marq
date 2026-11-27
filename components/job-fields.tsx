@@ -1,12 +1,14 @@
 import { Field } from './ui'
+import { AiJobAssist } from './ai-job-assist'
 import { isoDay } from '@/lib/format'
 import type { Opt } from '@/lib/options'
 
-export function JobFields({ j, companies }: { j?: Record<string, unknown>; companies: Opt[] }) {
+export function JobFields({ j, companies, ai }: { j?: Record<string, unknown>; companies: Opt[]; ai?: boolean }) {
   const v = (k: string) => (j?.[k] == null ? '' : String(j[k]))
   return (
     <div className="grid gap-4 sm:grid-cols-2">
       {j && <input type="hidden" name="id" value={v('_id')} />}
+      {ai && <AiJobAssist />}
       <Field label="Company *"><select name="company" required defaultValue={v('company')} className="input"><option value="">Choose…</option>{companies.map(([a, b]) => <option key={a} value={a}>{b}</option>)}</select></Field>
       <Field label="Job role *"><input name="role" required defaultValue={v('role')} className="input" /></Field>
       <Field label="Salary package (LPA)"><input name="ctc" type="number" step="0.01" min={0} defaultValue={v('ctc')} className="input" /></Field>

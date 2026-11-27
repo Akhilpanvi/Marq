@@ -317,6 +317,9 @@ const jobSchema = new Schema(
     // archived = kept aside: hidden from students and left out of counts and reminders, kept in reports (lib/drives.ts)
     archivedAt: { type: Date, default: null, index: true },
     archivedAuto: Boolean,
+    // fields an AI filled from the official job page; cleared when staff review and save the drive
+    aiFields: [String],
+    aiFilledAt: Date,
   },
   ts,
 )

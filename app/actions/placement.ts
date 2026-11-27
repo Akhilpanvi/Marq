@@ -1,8 +1,10 @@
 'use server'
 import { revalidatePath } from 'next/cache'
 import type { Types } from 'mongoose'
-import { assertStudentAccess, audit, can, currentUser, guard, studentScope, type Me } from '@/lib/auth'
-import { alertArchivedDriveUpdate, answersFor, selectDrives } from '@/lib/drives'
+import { assertStudentAccess, audit, can, currentUser, guard, rateLimit, studentScope, type Me } from '@/lib/auth'
+import { ACTIVE_DRIVES, alertArchivedDriveUpdate, answersFor, selectDrives } from '@/lib/drives'
+import { aiEnabled, AiError } from '@/lib/ai'
+import { draftJob, readJobPage } from '@/lib/job-ai'
 import { attempt, date, Invalid, link, list, need, num, oid, oneOf, str, type State } from '@/lib/form'
 import { appKey, DRIVE_CHOICES, driveChoice, driveLocked, EDIT_MINUTES, LOCK_MESSAGE, OFFERED } from '@/lib/placement'
 import { getStatuses } from '@/lib/settings'
@@ -52,9 +54,10 @@ export async function saveJob(_: State, fd: FormData): Promise<State> {
       process: str(fd, 'process', 2000), type: oneOf(fd, 'type', JOB_TYPES, 'Full-time'), status: oneOf(fd, 'status', ['draft', 'open', 'closed'] as const, 'open'),
     }
     const before = id ? await Job.findById(id).lean() : null
-    if (id) await Job.updateOne({ _id: id }, { $set: doc })
+    // saving the form = a person reviewed it, so any "AI-filled — review" flag is cleared
+    if (id) await Job.updateOne({ _id: id }, { $set: doc, $unset: { aiFields: 1 } })
     const job = id ? null : await Job.create(doc)
-    await audit(me, 'jobs', id ? 'job.update' : 'job.create', id ?? job!._id, before, doc)
+    await audit(me, 'jobs', id ? 'job.update' : 'job.create', id ?? job!._id, before, { ...doc, aiAssisted: fd.get('aiUsed') === '1' })
     if (doc.status === 'open' && before?.status !== 'open') {
       const students = await Student.find({ status: 'active' }).distinct('_id')
       await notifyStudents(students, { title: `New opportunity: ${company.name} — ${doc.role}`, body: [doc.ctcText || (doc.ctc ? `${doc.ctc} LPA` : ''), doc.deadline ? `Apply by ${doc.deadline.toLocaleDateString('en-IN', { day: '2-digit', month: 'short', timeZone: 'Asia/Kolkata' })}` : ''].filter(Boolean).join(' · '), link: '/me/jobs' })
@@ -241,5 +244,76 @@ export async function reopenDriveStatus(_: State, fd: FormData): Promise<State> 
     revalidatePath('/applications')
     revalidatePath('/me/jobs')
     return { ok: `Reopened for ${EDIT_MINUTES} minutes. The student was notified.` }
+  })
+}
+
+/* ───────────── AI: job profiles ───────────── */
+
+/** "Fill with AI" in the job form: read pasted text and/or the job link and return a draft for staff to review. */
+export async function aiDraftJob(_: State, fd: FormData): Promise<State> {
+  return attempt(async () => {
+    const me = await guard(oid(fd, 'id') ? 'jobs.edit' : 'jobs.create')
+    if (!aiEnabled()) throw new Invalid('AI is not set up on this server.')
+    if (!(await rateLimit(`ai:${me._id}`, 30, 600))) throw new Invalid('Too many AI requests — try again in a few minutes.')
+    const pasted = str(fd, 'aiText', 30_000)
+    const url = str(fd, 'link', 500)
+    try {
+      const page = !pasted && url ? await readJobPage(url) : ''
+      const source = [pasted, page].filter(Boolean).join('\n\n')
+      if (!source) throw new Invalid('Paste the job description, or fill in the application link first.')
+      const company = oid(fd, 'company') ? (await Company.findById(oid(fd, 'company')).select('name').lean())?.name : undefined
+      const d = await draftJob(source, { company, role: str(fd, 'role', 120) || undefined })
+      await audit(me, 'jobs', 'job.aiDraft', oid(fd, 'id') ?? 'new', undefined, { model: d.model, from: pasted ? 'pasted text' : 'job link' })
+      return { ok: `AI filled the form from the ${pasted ? 'pasted text' : 'job page'} — please check before saving.`, data: d }
+    } catch (e) {
+      if (e instanceof AiError) throw new Invalid(e.message)
+      throw e
+    }
+  })
+}
+
+const AI_FILLABLE = ['description', 'skills', 'eligibility', 'process', 'location', 'ctcText', 'deadline', 'type'] as const
+/** Drives worth filling from their link: active, with a link, missing a description or skills. */
+async function aiFillCandidates(onlyId?: string) {
+  const q: Record<string, unknown> = onlyId ? { _id: onlyId } : { ...ACTIVE_DRIVES, link: { $nin: [null, ''] }, $or: [{ description: { $in: [null, ''] } }, { skills: { $size: 0 } }], aiFilledAt: null }
+  return Job.find(q).populate<{ company: { name: string } }>('company', 'name').lean()
+}
+export async function aiFillCount() {
+  await guard('jobs.edit')
+  return aiEnabled() ? (await aiFillCandidates()).length : 0
+}
+
+/** Bulk: read each drive's official page and fill ONLY its empty fields; marks what AI filled for review. Short batches — call until remaining = 0. */
+export async function aiFillFromLinks(_: State, fd: FormData): Promise<State> {
+  return attempt(async () => {
+    const t0 = Date.now()
+    const me = await guard('jobs.edit')
+    if (!aiEnabled()) throw new Invalid('AI is not set up on this server.')
+    const jobs = await aiFillCandidates(oid(fd, 'id'))
+    let filled = 0
+    const failed: string[] = []
+    for (const j of jobs) {
+      if (Date.now() - t0 > 20_000) break // stay inside the server time limit; the button calls again
+      const name = `${j.company?.name ?? ''} · ${j.role}`
+      try {
+        if (!j.link) throw new AiError('no link')
+        const d = await draftJob(await readJobPage(j.link), { company: j.company?.name, role: j.role })
+        const empty = (k: string) => { const v = (j as Record<string, unknown>)[k]; return v == null || v === '' || (Array.isArray(v) && !v.length) }
+        const pkg = [d.stipend && `Stipend ${d.stipend}`, d.ctc && `CTC ${d.ctc}`].filter(Boolean).join(' · ')
+        const proposal: Record<string, unknown> = { description: d.description, skills: d.skills, eligibility: d.eligibility, process: d.process, location: d.location, ctcText: pkg, deadline: d.deadline ? new Date(d.deadline) : '', type: d.type }
+        const set: Record<string, unknown> = {}
+        for (const k of AI_FILLABLE) if (empty(k) && proposal[k] && !(Array.isArray(proposal[k]) && !(proposal[k] as unknown[]).length)) set[k] = proposal[k]
+        if (!j.ctc && d.ctcLpa) set.ctc = d.ctcLpa
+        await Job.updateOne({ _id: j._id }, { $set: { ...set, aiFields: Object.keys(set), aiFilledAt: new Date() } })
+        await audit(me, 'jobs', 'job.aiFill', j._id, undefined, { fields: Object.keys(set), model: d.model })
+        filled++
+      } catch (e) {
+        failed.push(`${name}: ${e instanceof AiError ? e.message : 'error'}`)
+        await Job.updateOne({ _id: j._id }, { $set: { aiFilledAt: new Date(), aiFields: [] } }) // don't retry it on every click
+      }
+    }
+    revalidatePath('/jobs')
+    const remaining = (await aiFillCandidates()).length
+    return { ok: `Filled ${filled}`, data: { filled, failed, remaining } }
   })
 }

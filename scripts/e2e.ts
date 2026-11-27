@@ -7,6 +7,7 @@ import { mkdtempSync, readdirSync, readFileSync, writeFileSync } from 'node:fs'
 import { tmpdir, homedir } from 'node:os'
 import { join } from 'node:path'
 import mongoose from 'mongoose'
+import { createServer } from 'node:http'
 import { chromium, type Page } from 'playwright-core'
 
 const PORT = 3200
@@ -15,7 +16,9 @@ const DB = 'mongodb://127.0.0.1:27017/marq_test'
 const PW = 'Correct-Horse-42'
 const SA = { email: 'sa@marq.test', pw: 'Super-Admin-Pass-1' }
 const tmp = mkdtempSync(join(tmpdir(), 'marq-e2e-'))
-const env = { ...process.env, MONGODB_URI: DB, APP_URL: BASE, NODE_ENV: 'production', PORT: String(PORT), SUPERADMIN_EMAIL: SA.email, SUPERADMIN_PASSWORD: SA.pw, SMTP_HOST: '', CRON_SECRET: 'test-cron', REGISTRATION_SHOW_LINK: 'true', LOGIN_RATE_LIMIT: '500' } as NodeJS.ProcessEnv
+const env = { ...process.env, MONGODB_URI: DB, APP_URL: BASE, NODE_ENV: 'production', PORT: String(PORT), SUPERADMIN_EMAIL: SA.email, SUPERADMIN_PASSWORD: SA.pw, SMTP_HOST: '', CRON_SECRET: 'test-cron', REGISTRATION_SHOW_LINK: 'true', LOGIN_RATE_LIMIT: '500',
+  // AI: a stand-in Gemini on :3299 (first model always busy → proves the fallback), and job pages to read
+  GEMINI_API_KEY: 'test-key', GEMINI_BASE_URL: 'http://127.0.0.1:3299', GEMINI_MODELS: 'busy-model,mock-model', AI_FETCH_ALLOW_LOCAL: '1' } as NodeJS.ProcessEnv
 // whichever headless shell is installed (npx playwright-core install --only-shell chromium)
 const pw = join(homedir(), 'Library/Caches/ms-playwright')
 const shellDir = readdirSync(pw).filter(d => d.startsWith('chromium_headless_shell')).sort().at(-1) ?? ''
@@ -28,6 +31,33 @@ async function step(name: string, fn: () => Promise<void>) {
   passed++
   console.log('ok')
 }
+
+// ── stand-in Gemini (Interactions API) + job pages ──
+const aiCalls: { model: string; input: string }[] = []
+const DRAFTS: Record<string, unknown> = {
+  payments: { role: 'Software Engineering Intern', description: 'Build and test backend services in Java and Go and write SQL for reporting.', skills: ['Java', 'Go', 'SQL'], eligibility: 'B.Tech 2027, CSE/IT/ECE, CGPA 7.5+', process: 'Online test → Technical × 2 → HR', location: '', type: 'Internship', stipend: '60K', ctc: '', ctcLpa: 0, deadline: '2026-12-15', notFound: ['location', 'ctc'] },
+  data: { role: 'Data Analyst Intern', description: 'Analyse product data and build dashboards for the growth team.', skills: ['SQL', 'Python', 'Tableau'], eligibility: '2027 graduates, any branch', process: 'Online test → Interview', location: 'Hyderabad', type: 'Internship', stipend: '40K', ctc: '8L', ctcLpa: 8, deadline: '', notFound: ['deadline'] },
+}
+const mock = createServer((req, res) => {
+  let body = ''
+  req.on('data', c => (body += c))
+  req.on('end', () => {
+    if (req.method === 'GET' && req.url?.startsWith('/jd/data')) {
+      res.writeHead(200, { 'content-type': 'text/html' })
+      return res.end(`<html><head><script type="application/ld+json">{"@type":"JobPosting","title":"Data Analyst Intern"}</script></head><body><nav>menu</nav><h1>Data Analyst Intern</h1><p>${'Analyse product data and build dashboards for the growth team. Skills: SQL, Python, Tableau. Location: Hyderabad. Stipend 40K. '.repeat(4)}</p></body></html>`)
+    }
+    if (req.method === 'POST' && req.url === '/v1beta/interactions') {
+      const j = JSON.parse(body || '{}')
+      aiCalls.push({ model: j.model, input: String(j.input ?? '') })
+      if (req.headers['x-goog-api-key'] !== 'test-key') { res.writeHead(401); return res.end('{}') }
+      if (j.model === 'busy-model') { res.writeHead(503, { 'content-type': 'application/json' }); return res.end(JSON.stringify({ error: { message: 'busy-model is currently experiencing high demand', code: 'service_unavailable' } })) }
+      const draft = /Data Analyst/.test(j.input) ? DRAFTS.data : DRAFTS.payments
+      res.writeHead(200, { 'content-type': 'application/json' })
+      return res.end(JSON.stringify({ id: 'x', status: 'completed', steps: [{ type: 'model_output', content: [{ type: 'text', text: JSON.stringify(draft) }] }] }))
+    }
+    res.writeHead(404); res.end()
+  })
+}).listen(3299)
 
 await mongoose.connect(DB)
 await mongoose.connection.dropDatabase()
@@ -1097,6 +1127,56 @@ try {
     await ctx.close()
   })
 
+  // runs as the Super Admin: the Placement Admin account was deactivated by the roles step above
+  await step('AI job profiles: Fill with AI from pasted text (draft to review), model fallback, bulk fill from links only fills empty fields, review clears the flag', async () => {
+    const jobs = mongoose.connection.collection('jobs')
+    // a) the job form: paste the post → the form fills, blanks stay blank and are reported
+    await sa.goto('/jobs')
+    let d = await open(sa, /Publish opportunity/)
+    await d.getByTestId('ai-assist').waitFor()
+    await d.locator('select[name=company]').selectOption({ label: 'Acme Corp' })
+    await d.getByLabel('Job description for AI').fill('Software Engineering Intern — Payments. Build backend services in Java and Go, SQL reporting. B.Tech 2027 CSE/IT/ECE, CGPA 7.5+. Stipend 60K. Online test, two technical rounds, HR. Apply by 15 December 2026.')
+    const before = aiCalls.length
+    await d.getByRole('button', { name: 'Fill with AI' }).click()
+    await d.getByText(/Not in the post \(left blank\):.*Location/).waitFor({ timeout: 20_000 })
+    assert.equal(await d.locator('input[name=role]').inputValue(), 'Software Engineering Intern')
+    assert.equal(await d.locator('input[name=skills]').inputValue(), 'Java, Go, SQL')
+    assert.equal(await d.locator('input[name=deadline]').inputValue(), '2026-12-15')
+    assert.equal(await d.locator('input[name=location]').inputValue(), '', 'not in the post → left blank')
+    assert.equal(await d.locator('input[name=role]').getAttribute('data-ai'), '1', 'AI-filled fields are highlighted')
+    assert.deepEqual(aiCalls.slice(before).map(c => c.model), ['busy-model', 'mock-model'], 'a busy model falls through to the next one')
+    assert.match(aiCalls.at(-1)!.input, /Use ONLY facts written in the SOURCE/)
+    await d.getByRole('button', { name: 'Save' }).click()
+    await toast(sa, 'Opportunity saved')
+    const made = (await jobs.findOne({ role: 'Software Engineering Intern' }))!
+    assert.deepEqual(made.skills, ['Java', 'Go', 'SQL'])
+    assert.equal(made.ctcText, 'Stipend 60K')
+    const log = await mongoose.connection.collection('auditlogs').findOne({ action: 'job.create', target: String(made._id) })
+    assert.equal(log?.after?.aiAssisted, true)
+    // b) bulk: a drive with only a link gets its EMPTY fields filled from the page, and is flagged for review
+    const company = (await mongoose.connection.collection('companies').findOne({ name: 'Acme Corp' }))!._id
+    const linkOnly = await jobs.insertOne({ company, role: 'Data Analyst Intern', status: 'open', type: 'Full-time', skills: [], description: '', location: 'Remote (kept)', link: 'http://127.0.0.1:3299/jd/data', archivedAt: null, createdAt: new Date(), updatedAt: new Date() })
+    await sa.goto('/jobs')
+    sa.once('dialog', x => x.accept())
+    await sa.getByRole('button', { name: /Fill 1 drive from links \(AI\)/ }).click()
+    await toast(sa, /AI filled 1 drive/)
+    const filled = (await jobs.findOne({ _id: linkOnly.insertedId }))!
+    assert.deepEqual(filled.skills, ['SQL', 'Python', 'Tableau'])
+    assert.match(filled.description, /dashboards/)
+    assert.equal(filled.location, 'Remote (kept)', 'fields that already had a value are never overwritten')
+    assert.equal(filled.type, 'Full-time', 'type already set — kept')
+    assert.ok(filled.aiFields.includes('description') && !filled.aiFields.includes('location'))
+    await sa.reload()
+    await sa.locator('tr', { hasText: 'Data Analyst Intern' }).getByText('AI-filled — review').waitFor()
+    // c) a person reviews it (Edit → Save) → the flag goes away
+    await sa.locator('tr', { hasText: 'Data Analyst Intern' }).getByRole('link', { name: 'Edit' }).click()
+    await sa.getByRole('button', { name: 'Save' }).first().click()
+    await toast(sa, 'Opportunity saved')
+    assert.equal(((await jobs.findOne({ _id: linkOnly.insertedId }))!.aiFields ?? []).length, 0)
+    // keep later steps unaffected
+    await jobs.deleteMany({ _id: { $in: [made._id, linkOnly.insertedId] } })
+  })
+
   await step('Every navigation page renders without server errors for Super Admin', async () => {
     for (const path of ['/attendance/register', '/reports/coding', '/overview', '/students', '/users', '/roles', '/training', '/attendance', '/assessments', '/performance', '/mentors', '/companies', '/jobs', '/applications', '/placement', '/reports', '/announcements', '/inbox', '/audit', '/settings', '/preview', '/notifications', '/account', `/students/${ids['2300030001']}`]) {
       const r = await sa.goto(path)
@@ -1113,6 +1193,7 @@ try {
   console.error('--- server log (tail) ---\n' + serverLog.slice(-4000))
   process.exitCode = 1
 } finally {
+  mock.close() // always, so a failed run exits instead of hanging on the stand-in AI server
   await browser.close()
   server.kill()
   await mongoose.disconnect()

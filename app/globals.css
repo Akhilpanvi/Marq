@@ -83,6 +83,9 @@ body { @apply bg-bg text-fg antialiased; }
 select.input { @apply pr-8; }
 dialog::backdrop { background: rgb(0 0 0 / 0.45); }
 
+/* fields filled by AI stay highlighted until edited */
+[data-ai='1'] { outline: 2px solid rgb(245 158 11 / 0.7); outline-offset: 1px; background-color: rgb(254 243 199 / 0.35); }
+
 /* coloured status badges in report tables (screen and print) */
 .tone { display: inline-block; border-radius: 9999px; padding: 1px 8px; font-weight: 600; white-space: nowrap; -webkit-print-color-adjust: exact; print-color-adjust: exact; }
 .tone-green { background: #c6efce; color: #006100; }
