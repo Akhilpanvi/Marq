@@ -113,7 +113,7 @@ const MANY = {
 }
 
 /** Every job opening in the text (one per company + role). Only facts written in the text; blanks stay blank. */
-export async function findDrives(source: string): Promise<{ drives: FoundDrive[]; model: string }> {
+export async function findDrives(source: string, opts: { single?: { url: string; title: string } } = {}): Promise<{ drives: FoundDrive[]; model: string }> {
   const text = source.trim().slice(0, 30_000)
   if (text.replace(/\s/g, '').length < 15) throw new AiError('Paste the text that mentions the companies and roles.')
   const { data, model } = await aiJson<{ drives: FoundDrive[] }>(`You read text a placement officer pasted (an email, a job post, or a list/table of companies) and list EVERY job opening in it.
@@ -122,7 +122,8 @@ Strict rules:
 - Use ONLY facts written in the text. Never guess, never add outside knowledge. Anything not written → "" / [] / 0.
 - Keep amounts exactly as written (e.g. "80K to 1.2L", "19L to 21L"); write ranges with "–". Fix obvious typos in role names only (e.g. "Enggineering" → "Engineering").
 - type: "Internship" for intern roles, "Internship + Full-time" if both, "Full-time" for full-time roles, "" if unclear.
-
+${opts.single ? `- IMPORTANT: the officer shared a link to ONE job posting, titled "${opts.single.title.replace(/"/g, "'")}". Return ONLY that one job. Career pages also list other jobs (search results, "similar jobs", sidebars) — ignore all of them. The company is the employer of that job (e.g. "Google Careers" → "Google").
+` : ''}
 TEXT:
 """${text}"""`, MANY, { budgetMs: 55_000, perTryMs: 50_000 })
   const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
@@ -132,7 +133,8 @@ TEXT:
     deadline: /^\d{4}-\d{2}-\d{2}$/.test(s(d.deadline, 10)) ? s(d.deadline, 10) : '', location: s(d.location, 160),
     type: (JOB_TYPES as readonly string[]).includes(d.type) ? d.type : '', skills: Array.isArray(d.skills) ? d.skills.map(x => s(x, 40)).filter(Boolean).slice(0, 15) : [],
     eligibility: s(d.eligibility, 1000), process: s(d.process, 500), description: s(d.description, 1500), link: /^https?:\/\//.test(s(d.link, 500)) ? s(d.link, 500) : '',
-  })).filter(d => d.company && d.role).slice(0, 60)
+  })).filter(d => d.company && d.role).slice(0, opts.single ? 1 : 60)
+  if (opts.single) for (const d of drives) d.link ||= opts.single.url
   if (!drives.length) throw new AiError('No company + role was found in that text.')
   return { drives, model }
 }

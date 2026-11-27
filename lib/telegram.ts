@@ -199,13 +199,18 @@ async function onGroupPost(m: Message) {
     return
   }
   // a short post with a link: read the job page too
-  let source = text
+  let source = text, single: { url: string; title: string } | undefined
   const url = text.match(/https?:\/\/\S+/)?.[0]
-  if (url && text.replace(/https?:\/\/\S+/g, '').trim().length < 400) source += `\n\nJOB PAGE (${url}):\n${(await readJobPage(url).catch(() => '')).slice(0, 15_000)}`
+  if (url && text.replace(/https?:\/\/\S+/g, '').trim().length < 400) {
+    const page = await readJobPage(url).catch(() => '')
+    source += `\n\nJOB PAGE (${url}):\n${page.slice(0, 15_000)}`
+    // only a link (and a few words): the link is ONE job — read just that one, not the page's other listings
+    if (page && text.replace(/https?:\/\/\S+/g, '').trim().length < 60) single = { url, title: page.replace(/^STRUCTURED JOB DATA:[\s\S]*?\n\n/, '').split('\n')[0].trim().slice(0, 200) }
+  }
 
   let items: PlanItem[], model = ''
   try {
-    const found = await findDrives(source)
+    const found = await findDrives(source, { single })
     model = found.model
     items = await planDrives(found.drives)
   } catch (e) {
@@ -219,7 +224,7 @@ async function onGroupPost(m: Message) {
 
   const card = `🆕 <b>Drive post</b> in ${where}\n\n${describe(items)}`
   const dms = await dmAll(pendingText(card, items), buttons(String(post._id)))
-  await TelegramPost.updateOne({ _id: post._id }, { status: 'pending', model, items, card, dms, source: source.slice(0, 45_000), head: `🆕 <b>Drive post</b> in ${where}` })
+  await TelegramPost.updateOne({ _id: post._id }, { status: 'pending', model, items, card, dms, source: source.slice(0, 45_000), single, head: `🆕 <b>Drive post</b> in ${where}` })
 }
 
 const FIELD: Record<string, string> = { ctcText: 'package', ctc: 'CTC (LPA)', deadline: 'deadline', location: 'location', skills: 'skills', eligibility: 'eligibility', process: 'process', description: 'description', link: 'link' }
@@ -304,7 +309,7 @@ async function addDetails(m: Message) {
   const extra = [...(post.extra ?? []), (m.text ?? '').trim().slice(0, 2000)]
   let items: PlanItem[]
   try {
-    const found = await findDrives(`${post.source ?? post.text ?? ''}\n\nDETAILS ADDED BY THE PLACEMENT OFFICER (correct; they override the post above):\n${extra.join('\n')}`)
+    const found = await findDrives(`${post.source ?? post.text ?? ''}\n\nDETAILS ADDED BY THE PLACEMENT OFFICER (correct; they override the post above):\n${extra.join('\n')}`, { single: post.single?.url ? { url: post.single.url, title: post.single.title ?? '' } : undefined })
     items = await planDrives(found.drives)
   } catch (e) {
     return tg('sendMessage', { chat_id: m.chat.id, text: `Couldn't read that (${String((e as Error)?.message ?? 'error').slice(0, 120)}). Try again, or tap ✅ Approve to save it as it is.` })

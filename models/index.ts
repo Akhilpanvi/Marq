@@ -403,6 +403,7 @@ const telegramPostSchema = new Schema(
     card: String,
     source: String,
     head: String,
+    single: { _id: false, url: String, title: String },
     extra: [String],
     asks: [{ _id: false, chatId: Number, messageId: Number }],
     dms: [{ _id: false, chatId: Number, messageId: Number }],
