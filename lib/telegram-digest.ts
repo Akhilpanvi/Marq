@@ -159,13 +159,17 @@ const unclaim = (key: string) => Setting.deleteOne({ key: `telegram:sent:${key}`
 const WINDOWS = { morning: [8 * 60 + 30, 10 * 60], evening: [19 * 60 + 30, 21 * 60 + 30] } as const
 
 /** One scheduler tick. `force` (testing) posts the named item now. */
-export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall' | 'excel') {
+export type Slot = 'morning' | 'evening' | 'lastcall'
+/** One scheduler tick. `force` (testing) posts the named item now without marking the day.
+    `slot` (backup daily timer) posts that slot now unless it already went out today. */
+export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall' | 'excel', slot?: Slot) {
   const target = await groupTarget()
   if (!target) return { skipped: 'no group set — send /marq_here in the group' }
   const send = (text: string) => tg('sendMessage', { chat_id: target.chatId, ...(target.threadId ? { message_thread_id: target.threadId } : {}), text, parse_mode: 'HTML', link_preview_options: { is_disabled: true } })
   const t = istNow(), mins = t.getUTCHours() * 60 + t.getUTCMinutes(), day = dayKey()
   const active = await groupActive(target.chatId)
-  const due = (w: readonly [number, number]) => mins >= w[0] && (active || mins >= w[1] - 20) && mins < w[1] + 60
+  const inWindow = (w: readonly [number, number]) => mins >= w[0] && (active || mins >= w[1] - 20) && mins < w[1] + 60
+  const due = (w: readonly [number, number], name: Slot) => slot === name || (!slot && inWindow(w))
   const done: string[] = []
   const sendExcel = async () => {
     // with every evening post, in the group (no placement mail IDs in it)
@@ -184,13 +188,13 @@ export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall'
     } catch (e) { await unclaim(key); throw e }
   }
 
-  if (force === 'morning' || (!force && due(WINDOWS.morning))) await post(force ? `test:${Date.now()}` : `${day}:morning`, morningPost)
-  if (force === 'evening' || (!force && due(WINDOWS.evening))) {
+  if (force === 'morning' || (!force && due(WINDOWS.morning, 'morning'))) await post(force ? `test:${Date.now()}` : `${day}:morning`, morningPost)
+  if (force === 'evening' || (!force && due(WINDOWS.evening, 'evening'))) {
     await post(force ? `test:${Date.now()}:e` : `${day}:evening`, async () => (await eveningPost())?.text ?? null, () => sendExcel().catch(e => console.error('telegram excel failed', e)))
   }
-  if (force === 'weekly' || (!force && t.getUTCDay() === 0 && due(WINDOWS.evening))) await post(force ? `test:${Date.now()}:w` : `${day}:weekly`, weeklyWins)
+  if (force === 'weekly' || (!force && t.getUTCDay() === 0 && due(WINDOWS.evening, 'evening'))) await post(force ? `test:${Date.now()}:w` : `${day}:weekly`, weeklyWins)
   // last call: on the deadline day, around midday (11:00–13:30: when the group is active, else about 1:10 PM)
-  if (force === 'lastcall' || (!force && due([11 * 60, 13 * 60 + 30] as const))) {
+  if (force === 'lastcall' || (!force && due([11 * 60, 13 * 60 + 30] as const, 'lastcall'))) {
     for (const c of await lastCalls()) if (c.waiting > 0) await post(force ? `test:${Date.now()}:${c.key}` : c.key, async () => c.text)
   }
   return { done }

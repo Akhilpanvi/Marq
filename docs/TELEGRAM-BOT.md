@@ -87,7 +87,10 @@ All times are IST. Messages show **counts only, never names**.
    | `TELEGRAM_TICK_SECRET` | Password for the scheduler |
    | `GEMINI_API_KEY` | AI reading (shared with the Jobs page AI) |
 
-3. **GitHub → Akhilpanvi/Marq → Settings → Secrets → Actions:** `TELEGRAM_TICK_SECRET` (same value as in Vercel).
+3. **Timers:**
+   - **cron-job.org:** job `GET https://marq.klef.me/api/cron/telegram` every 15 min with header `Authorization: Bearer <TELEGRAM_TICK_SECRET>`.
+   - **GitHub → Akhilpanvi/Marq → Settings → Secrets → Actions:** `TELEGRAM_TICK_SECRET` (same value as in Vercel).
+   - **Vercel daily backups:** set in `vercel.json`; they use `CRON_SECRET` automatically.
 4. **Webhook:** `npx tsx scripts/telegram.ts webhook https://marq.klef.me`
 5. **Group:**
    1. Add @marq_ai. A normal member is fine as long as members can post.
@@ -105,7 +108,8 @@ All times are IST. Messages show **counts only, never names**.
 | AI reading of text and job pages | `lib/job-ai.ts`, `lib/ai.ts` |
 | Webhook (Telegram → MARQ) | `app/api/telegram/route.ts` → `https://marq.klef.me/api/telegram` |
 | Scheduler endpoint | `app/api/cron/telegram/route.ts` → `https://marq.klef.me/api/cron/telegram` |
-| 15-minute timer | `.github/workflows/telegram-tick.yml` (GitHub Actions) |
+| 15-minute timer | **cron-job.org** (main) and `.github/workflows/telegram-tick.yml` (GitHub Actions, spare; GitHub often skips these runs) |
+| Daily backup | `vercel.json` crons call `?slot=morning` (~9:30 IST), `?slot=lastcall` (~11:30), `?slot=evening` (~20:30): each posts that slot if it has not gone out yet that day |
 | Helper script | `scripts/telegram.ts` |
 | Stored data | `TelegramPost` collection (each read post and its decision); `Setting` keys `telegram:*` (approver chats, added approvers, target group, activity, sent markers) |
 
@@ -151,5 +155,5 @@ npx tsx scripts/telegram.ts tick morning | evening | weekly | lastcall | excel
 | A faculty post was ignored | The sender must be a **group admin**, and the post must look like a job (or contain a link). Posts from before the bot joined are not read |
 | "Couldn't open the job link" | The site blocks bots or needs a login (LinkedIn, Naukri…). Paste the job text instead |
 | `/marq_here` gives no 👍 | Only approvers (or an anonymous group admin) can use it. Run `scripts/telegram.ts info` to see webhook errors |
-| No daily posts | GitHub → Actions → **Telegram tick** should show green runs every ~15 min (scheduled runs can be a few minutes late). Opening `/api/cron/telegram` with the secret should return `{"done":[...]}`, not "no group set" |
+| No daily posts | Check the cron-job.org job history (it should show 200 responses every 15 min). The Vercel backups still post each slot once a day. Opening `/api/cron/telegram` with the secret should return `{"done":[...]}`, not "no group set" |
 | Anything else | Vercel → marq → Logs. Each message logs one `telegram.message` line (no message text); failures log `telegram update failed` |
