@@ -7,15 +7,13 @@ import { esc, groupActive, groupTarget, tg, tgFile } from './telegram'
 import { Application, AuditLog, Job, Setting, Student } from '@/models'
 
 /* ───────────── Telegram: scheduled posts in the group ─────────────
-   Runs every ~15 min (GitHub Actions → /api/cron/telegram). Each post goes out once:
-   • Morning (8:30–10:00 IST) — drives closing soon + how many answered.
-   • Evening (7:30–9:30 IST) — today's new / updated drives with their counts, or (no drive news today) the
-     overall answered status; the colour-coded Excel then goes privately to the approvers.
+   Every 15 min (cron-job.org / GitHub) plus daily Vercel backups → /api/cron/telegram. Each post goes out once:
+   • Morning (8:30–10:00 IST) — only when something is due: drives closing in 1–3 days, or "any news?" 3 days after a deadline.
+   • Evening (7:30–9:30 IST) — 🆕 Fill-up Reminder for today's new drives (company by company), or 📊 Status Reminder
+     with the pending companies + the Excel when there are no new drives, or nothing when everyone has answered.
+   • Last call — on a drive's deadline day around midday, if anyone still hasn't answered.
    • Sunday evening — weekly wins (only numbers above zero).
-   • Last call — on a drive's deadline day around midday (only drives that have a deadline), if anyone still hasn't answered.
-     Deadlines are dates only, so no time of day is ever shown or assumed.
-   Within a window the post goes out when the group is active, else at the end of the window.
-   Counts only — never names in the group. */
+   Deadlines are dates only (no time of day). Counts only — never names in the text. Drives everyone answered drop out. */
 
 const IST = 5.5 * 3600_000
 const istNow = (t = Date.now()) => new Date(t + IST) // read with getUTC*
@@ -45,24 +43,25 @@ async function overall(drives: Drive[]) {
   return { total, rows, all, part, none, students: rows.length, pct: rows.length ? Math.round((all / rows.length) * 100) : 0 }
 }
 const pkg = (d: Drive) => d.ctcText || (d.ctc ? `${d.ctc} LPA` : '')
-const countLine = (c: { applied: number; skipped: number; waiting: number }) => `   <i>Applied</i> <b>${c.applied}</b> · <i>Not applying</i> <b>${c.skipped}</b> · <i>Yet to answer</i> <b><u>${c.waiting}</u></b>`
-const statusBlock = (o: Awaited<ReturnType<typeof overall>>) =>
-  o.part + o.none === 0
-    ? `<b><u>Overall</u></b>\nAll <b>${o.students}</b> students have answered every drive. <i>Well done!</i>`
-    : `<b><u>Overall</u></b>\n<b>${o.all}</b> of <b>${o.students}</b> students have answered every drive.\n<b><u>${o.part + o.none}</u></b> still need to update <i>(${o.part} partly, ${o.none} not yet)</i>.`
 const cta = () => `<i>${pick(['Update your status', 'Set your status (takes 30 seconds)', 'Answer each drive on MARQ'])}:</i> ${appUrl()}/me/jobs`
 
+const company = (d: Drive) => esc(d.company?.name ?? '')
+const deadlineLine = (d: Drive) => [pkg(d) && esc(pkg(d)), d.deadline && `Apply by <b>${fmtDay(d.deadline)}</b> (${leftText(d.deadline)})`].filter(Boolean).join(' · ')
+const names = (ds: Drive[]) => [...new Set(ds.map(d => d.company?.name ?? ''))].map(esc).join(', ')
+
+/** Morning Update — only when something is due: drives closing in the next 1–3 days (still not answered by everyone),
+    and "any news?" for drives whose deadline was 3 days ago. Nothing due → no morning post. */
 export async function morningPost() {
   const drives = await activeDrives()
   if (!drives.length) return null
-  const soon = drives.filter(d => d.deadline && daysLeft(d.deadline) >= 0 && daysLeft(d.deadline) <= 3).sort((a, b) => +new Date(a.deadline!) - +new Date(b.deadline!))
-  const count = await driveCounts(soon.map(d => d._id))
-  const o = await overall(drives)
-  const head = '☀️ <b>MARQ · Morning Update</b>'
-  const parts = [`${head}\n<i>${fmtDay(new Date())}</i>`]
-  if (soon.length) parts.push(`<b><u>Closing soon</u></b>\n${soon.slice(0, 8).map((d, i) => `${i + 1}. <b>${esc(d.company?.name ?? '')}</b> — <i>${esc(d.role)}</i>\n   <b>${leftText(d.deadline!)}</b> (${fmtDay(d.deadline!)}) · <i>Yet to answer</i> <b><u>${count(d._id).waiting}</u></b>`).join('\n')}`)
-  parts.push(statusBlock(o))
-  parts.push(cta())
+  const count = await driveCounts(drives.map(d => d._id))
+  const soon = drives.filter(d => d.deadline && daysLeft(d.deadline) >= 1 && daysLeft(d.deadline) <= 3 && count(d._id).waiting > 0).sort((a, b) => +new Date(a.deadline!) - +new Date(b.deadline!))
+  const news = drives.filter(d => d.deadline && daysLeft(d.deadline) === -3 && count(d._id).applied > 0)
+  if (!soon.length && !news.length) return null
+  const parts = [`☀️ <b>MARQ · Morning Update</b>\n<i>${fmtDay(new Date())}</i>`]
+  if (soon.length) parts.push(`<b><u>Closing soon</u></b>\n${soon.slice(0, 8).map((d, i) => `${i + 1}. <b>${company(d)}</b> — <i>${esc(d.role)}</i>\n   <b>${leftText(d.deadline!)}</b> (${fmtDay(d.deadline!)}) · <i>Yet to answer</i> <b><u>${count(d._id).waiting}</u></b>`).join('\n')}`)
+  if (news.length) parts.push(`<b><u>Any news?</u></b>\n${news.slice(0, 6).map(d => `• <b>${company(d)}</b> — <i>${esc(d.role)}</i> closed on ${fmtDay(d.deadline!)}. Had your online test or interview? <i>Update your progress.</i>`).join('\n')}`)
+  parts.push(`<i>${soon.length ? 'Set your status' : 'Update your progress'}:</i> ${appUrl()}/me/jobs`)
   return parts.join('\n\n')
 }
 
@@ -86,27 +85,54 @@ async function todaysNews(drives: Drive[]) {
   return { created, updated }
 }
 
+/** Evening — one of three:
+    • new drives today → 🆕 Fill-up Reminder, company by company (no overall block, no Excel);
+    • no new drives, some drives still waiting for answers → 📊 Status Reminder with the pending companies + Excel;
+    • everything answered and nothing new → no post. Drives everyone has answered never appear in reminders. */
 export async function eveningPost(): Promise<{ text: string; excel: boolean } | null> {
   const drives = await activeDrives()
   if (!drives.length) return null
   const { created, updated } = await todaysNews(drives)
-  const o = await overall(drives)
-  if (!created.length && !updated.length) {
-    const head = '🌙 <b>MARQ · Evening Digest</b>'
-    return { text: [`${head}\n<i>${fmtDay(new Date())}</i>`, `<i>No new drives today.</i>${o.part + o.none ? ' Please make sure your status is updated for every active drive.' : ''}`, statusBlock(o), cta()].join('\n\n'), excel: true }
+  const count = await driveCounts(drives.map(d => d._id))
+  const students = await Student.countDocuments({ status: 'active' })
+  const fresh = created.filter(d => count(d._id).waiting > 0)
+  const updNote = (d: Drive) => updated.find(u => String(u.d._id) === String(d._id))?.notes.join(' · ')
+
+  if (fresh.length) {
+    const blocks = fresh.slice(0, 10).map(d => {
+      const c = count(d._id)
+      return [
+        `<b>Yet to answer <u>${c.waiting}</u></b> for`,
+        `<b><u>${company(d)}</u></b> — <i>${esc(d.role)}</i>`,
+        deadlineLine(d),
+        `<i>Answered</i> <b>${c.applied + c.skipped}/${students}</b>`,
+      ].filter(Boolean).join('\n')
+    })
+    const upd = updated.filter(u => count(u.d._id).waiting > 0 || u.notes.length).slice(0, 5)
+    return {
+      text: [
+        `🆕 <b>MARQ · Fill-up Reminder</b>\n<i>${fmtDay(new Date())}</i>`,
+        ...blocks,
+        upd.length ? `<b><u>Also updated today</u></b>\n${upd.map(u => `• <b>${company(u.d)}</b> — <i>${esc(u.d.role)}</i>: ${u.notes.join(' · ')}`).join('\n')}` : '',
+        `<i>Set your status for ${names(fresh)}:</i> ${appUrl()}/me/jobs`,
+      ].filter(Boolean).join('\n\n'),
+      excel: false,
+    }
   }
-  const count = await driveCounts([...created, ...updated.map(u => u.d)].map(d => d._id))
-  const parts = [`🌙 <b>MARQ · Evening Digest</b>\n<i>${fmtDay(new Date())} · today's updates</i>`]
-  const line = (d: Drive) => [pkg(d) && esc(pkg(d)), d.deadline && `Apply by <b>${fmtDay(d.deadline)}</b> (${leftText(d.deadline)})`].filter(Boolean).join(' · ')
-  if (created.length) parts.push(`<b><u>New drives (${created.length})</u></b>\n${created.slice(0, 10).map((d, i) => [
-    `${i + 1}. <b>${esc(d.company?.name ?? '')}</b> — <i>${esc(d.role)}</i>`,
-    line(d) && `   ${line(d)}`,
-    countLine(count(d._id)),
-  ].filter(Boolean).join('\n')).join('\n\n')}`)
-  if (updated.length) parts.push(`<b><u>Updated (${updated.length})</u></b>\n${updated.slice(0, 10).map((u, i) => `${i + 1}. <b>${esc(u.d.company?.name ?? '')}</b> — <i>${esc(u.d.role)}</i>\n   ${u.notes.join(' · ').replace(/^./, c => c.toUpperCase())}\n${countLine(count(u.d._id))}`).join('\n\n')}`)
-  parts.push(statusBlock(o))
-  parts.push(cta())
-  return { text: parts.join('\n\n'), excel: false }
+
+  const pending = drives.filter(d => count(d._id).waiting > 0)
+    .sort((a, b) => (a.deadline ? +new Date(a.deadline) : Infinity) - (b.deadline ? +new Date(b.deadline) : Infinity))
+  if (!pending.length) return null // everyone has answered everything: a quiet day, no post
+  const o = await overall(drives)
+  return {
+    text: [
+      `📊 <b>MARQ · Status Reminder</b>\n<i>${fmtDay(new Date())} · no new drives today</i>`,
+      `<b><u>Still pending</u></b>\n${pending.slice(0, 10).map((d, i) => `${i + 1}. <b>${company(d)}</b> — <i>${esc(d.role)}</i>\n   <i>Yet to answer</i> <b><u>${count(d._id).waiting}</u></b>${d.deadline && daysLeft(d.deadline) >= 0 ? ` · ${leftText(d.deadline)} (${fmtDay(d.deadline)})` : ''}${updNote(d) ? `\n   <i>Updated today:</i> ${updNote(d)}` : ''}`).join('\n')}${pending.length > 10 ? `\n… and ${pending.length - 10} more` : ''}`,
+      `<b><u>Overall</u></b>\n<b>${o.all}</b> of <b>${o.students}</b> students have answered every drive.`,
+      `<i>Update your status:</i> ${appUrl()}/me/jobs`,
+    ].join('\n\n'),
+    excel: true,
+  }
 }
 
 /** Sunday: the week's good news — lines with a zero are left out; nothing to say → no post. */
@@ -172,7 +198,7 @@ export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall'
   const due = (w: readonly [number, number], name: Slot) => slot === name || (!slot && inWindow(w))
   const done: string[] = []
   const sendExcel = async () => {
-    // with every evening post, in the group (no placement mail IDs in it)
+    // with the Status Reminder only, in the group (no placement mail IDs in it)
     await tgFile(target.chatId, `MARQ-drive-status-${day}.xlsx`, Buffer.from(await answersExcel()), `Answered drive status · ${fmtDay(new Date())} (active drives)`, target.threadId)
   }
   if (force === 'excel') { await sendExcel(); return { done: ['excel'] } }
@@ -190,7 +216,8 @@ export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall'
 
   if (force === 'morning' || (!force && due(WINDOWS.morning, 'morning'))) await post(force ? `test:${Date.now()}` : `${day}:morning`, morningPost)
   if (force === 'evening' || (!force && due(WINDOWS.evening, 'evening'))) {
-    await post(force ? `test:${Date.now()}:e` : `${day}:evening`, async () => (await eveningPost())?.text ?? null, () => sendExcel().catch(e => console.error('telegram excel failed', e)))
+    let excel = false
+    await post(force ? `test:${Date.now()}:e` : `${day}:evening`, async () => { const r = await eveningPost(); excel = !!r?.excel; return r?.text ?? null }, async () => { if (excel) await sendExcel().catch(e => console.error('telegram excel failed', e)) })
   }
   if (force === 'weekly' || (!force && t.getUTCDay() === 0 && due(WINDOWS.evening, 'evening'))) await post(force ? `test:${Date.now()}:w` : `${day}:weekly`, weeklyWins)
   // last call: on the deadline day, around midday (11:00–13:30: when the group is active, else about 1:10 PM)

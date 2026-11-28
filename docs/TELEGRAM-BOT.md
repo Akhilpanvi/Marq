@@ -46,11 +46,14 @@ All times are IST. Messages show **counts only, never names**.
 
 | Post | When | Content |
 |---|---|---|
-| ☀️ **Morning Update** | Daily, 8:30–10:00 AM | Drives closing within 3 days, plus the overall answered status |
-| 🌙 **Evening Digest** | Daily, 7:30–9:30 PM | The day's new and updated drives with applied / not applying / yet-to-answer counts (or "No new drives today"), the overall status, and the **answered-status Excel** |
+| ☀️ **Morning Update** | 8:30–10:00 AM, **only when something is due** | Drives closing in 1–3 days that still have people yet to answer; "Any news?" (named company) 3 days after a deadline |
+| 🆕 **Fill-up Reminder** | Evening 7:30–9:30 PM, on days a **new drive** was approved | Company by company: "Yet to answer N for <Company> — <Role>", package and deadline, answered x/total. No Excel |
+| 📊 **Status Reminder** | Evening, on days with **no new drive** while some drives are still pending | The pending companies with yet-to-answer counts and deadlines, an overall line, and the **answered-status Excel** |
+| *(no post)* | Evening, when everyone has answered everything | Quiet day |
 | 🔔 **Last call** | On a drive's **deadline day**, about 11:00 AM–1:30 PM | Only for drives that have a deadline, and only if someone hasn't answered |
 | 🏆 **Weekly wins** | Sunday evening | Offers, accepted offers, interview rounds, applications and new drives from the last 7 days. Zero values are left out, and nothing is posted if all are zero |
 
+- **A drive everyone has answered** drops out of all reminders (no announcement).
 - **Timing:** within each window, the post goes out when the group is active (4+ messages in 20 min). Otherwise it goes out near the end of the window.
 - **Deadlines** are dates only. The bot never shows or assumes a time of day.
 - **The group Excel** has these columns: Group (green / yellow / red), Reg No, Name, Batch, Answered, Out of. It has **no placement mail IDs**. Staff can get the full version from MARQ → Reports.
