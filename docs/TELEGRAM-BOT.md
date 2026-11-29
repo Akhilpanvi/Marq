@@ -51,7 +51,7 @@ All times are IST. Messages show **counts only, never names**.
 | 📊 **Status Reminder** | Evening, on days with **no new drive** while some drives are still pending | The pending companies with yet-to-answer counts and deadlines, an overall line, and the **answered-status Excel** |
 | *(no post)* | Evening, when everyone has answered everything | Quiet day |
 | 🔔 **Last call** | On a drive's **deadline day**, about 11:00 AM–1:30 PM | Only for drives that have a deadline, and only if someone hasn't answered |
-| 🏆 **Weekly wins** | Sunday evening | Offers, accepted offers, interview rounds, applications and new drives from the last 7 days. Zero values are left out, and nothing is posted if all are zero |
+| 🏆 **Weekly Update** (this week's wins) | Sunday evening | Offers, accepted offers, interview rounds, applications and new drives from the last 7 days. Zero values are left out, and nothing is posted if all are zero |
 
 - **A drive everyone has answered** drops out of all reminders (no announcement).
 - **Timing:** within each window, the post goes out when the group is active (4+ messages in 20 min). Otherwise it goes out near the end of the window.
@@ -112,7 +112,7 @@ All times are IST. Messages show **counts only, never names**.
 | Webhook (Telegram → MARQ) | `app/api/telegram/route.ts` → `https://marq.klef.me/api/telegram` |
 | Scheduler endpoint | `app/api/cron/telegram/route.ts` → `https://marq.klef.me/api/cron/telegram` |
 | 15-minute timer | **cron-job.org** (main) and `.github/workflows/telegram-tick.yml` (GitHub Actions, spare; GitHub often skips these runs) |
-| Daily backup | `vercel.json` crons call `?slot=morning` (~9:30 IST), `?slot=lastcall` (~11:30), `?slot=evening` (~20:30): each posts that slot if it has not gone out yet that day |
+| Daily backup | `vercel.json` crons call `?slot=morning` (~9:30 IST), `?slot=lastcall` (~11:30), `?slot=evening` (~20:30): each posts that slot if it has not gone out yet that day (the slot is also read from Vercel's `x-vercel-cron-schedule` header). `?slot=weekly` posts the Weekly Update now (e.g. if Sunday's was missed) |
 | Helper script | `scripts/telegram.ts` |
 | Stored data | `TelegramPost` collection (each read post and its decision); `Setting` keys `telegram:*` (approver chats, added approvers, target group, activity, sent markers) |
 

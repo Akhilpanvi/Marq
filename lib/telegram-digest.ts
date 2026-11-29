@@ -153,7 +153,8 @@ export async function weeklyWins() {
     newDrives && `<b>${newDrives}</b> new drive${newDrives === 1 ? '' : 's'} added`,
   ].filter(Boolean)
   if (!lines.length) return null
-  return `🏆 <b>MARQ · This week's wins</b>\n\n<b><u>Last 7 days</u></b>\n${lines.map(l => `• ${l}`).join('\n')}\n\n<i>${pick(['Keep going, team!', 'Well done, everyone.', 'Let’s make next week even better.'])}</i>`
+  const range = `${fmtDay(since)} – ${fmtDay(new Date(Date.now() - 60_000))}`
+  return `🏆 <b>MARQ · Weekly Update</b>\n<i>This week's wins · ${range}</i>\n\n<b><u>Last 7 days</u></b>\n${lines.map(l => `• ${l}`).join('\n')}\n\n<i>${pick(['Keep going, team!', 'Well done, everyone.', 'Let’s make next week even better.'])}</i>`
 }
 
 /** Deadlines are dates only (no time is ever stored or invented): the last call goes out on the deadline day itself. */
@@ -185,7 +186,7 @@ const unclaim = (key: string) => Setting.deleteOne({ key: `telegram:sent:${key}`
 const WINDOWS = { morning: [8 * 60 + 30, 10 * 60], evening: [19 * 60 + 30, 21 * 60 + 30] } as const
 
 /** One scheduler tick. `force` (testing) posts the named item now. */
-export type Slot = 'morning' | 'evening' | 'lastcall'
+export type Slot = 'morning' | 'evening' | 'lastcall' | 'weekly'
 /** One scheduler tick. `force` (testing) posts the named item now without marking the day.
     `slot` (backup daily timer) posts that slot now unless it already went out today. */
 export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall' | 'excel', slot?: Slot) {
@@ -219,7 +220,7 @@ export async function tick(force?: 'morning' | 'evening' | 'weekly' | 'lastcall'
     let excel = false
     await post(force ? `test:${Date.now()}:e` : `${day}:evening`, async () => { const r = await eveningPost(); excel = !!r?.excel; return r?.text ?? null }, async () => { if (excel) await sendExcel().catch(e => console.error('telegram excel failed', e)) })
   }
-  if (force === 'weekly' || (!force && t.getUTCDay() === 0 && due(WINDOWS.evening, 'evening'))) await post(force ? `test:${Date.now()}:w` : `${day}:weekly`, weeklyWins)
+  if (force === 'weekly' || slot === 'weekly' || (!force && t.getUTCDay() === 0 && due(WINDOWS.evening, 'evening'))) await post(force ? `test:${Date.now()}:w` : `${day}:weekly`, weeklyWins)
   // last call: on the deadline day, around midday (11:00–13:30: when the group is active, else about 1:10 PM)
   if (force === 'lastcall' || (!force && due([11 * 60, 13 * 60 + 30] as const, 'lastcall'))) {
     for (const c of await lastCalls()) if (c.waiting > 0) await post(force ? `test:${Date.now()}:${c.key}` : c.key, async () => c.text)
