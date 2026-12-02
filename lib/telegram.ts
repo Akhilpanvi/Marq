@@ -9,7 +9,7 @@ import { db } from './db'
 import { Setting, TelegramPost } from '@/models'
 
 /* ───────────── Telegram bot (KLEF MARQ) ─────────────
-   Flow: a faculty member (group admin) posts a drive in the group → the bot reads it with AI, silently →
+   Flow: a drive is posted in the group (or forwarded to the bot by an approver) → the bot reads it with AI, silently →
    it privately messages the approvers (TELEGRAM_APPROVERS) with Approve / Ignore → the first approver who
    taps Approve creates / updates the drives on MARQ and students are notified in the app.
    Nothing is ever posted in the group. */
@@ -143,7 +143,16 @@ async function onPrivate(m: Message) {
     await Setting.updateOne({ key: 'telegram:approvers' }, { $set: { [`value.${key}`]: m.chat.id } }, { upsert: true })
     if (m.reply_to_message && text && !text.startsWith('/')) return addDetails(m)
     if (/^\/(add|remove|approvers)\b/i.test(text) || /^(@[A-Za-z][A-Za-z0-9_]{3,31}[\s,]*)+$/.test(text)) return manageApprovers(m, text)
-    if (text.startsWith('/start')) await tg('sendMessage', { chat_id: m.chat.id, text: '✅ You are a MARQ drive approver.\n\nWhen a faculty member posts a drive in the group, I will read it and send it here. Tap Approve to put it on MARQ, or Ignore.\n\nTo add another approver, send their @username here. /approvers shows the list.' })
+    if (text.startsWith('/start')) await tg('sendMessage', { chat_id: m.chat.id, text: '✅ You are a MARQ drive approver.\n\nWhen a faculty member posts a drive in the group, I will read it and send it here. Tap Approve to put it on MARQ, or Ignore.\n\nIf a post was missed, forward it to me here (or paste its text).\n\nTo add another approver, send their @username here. /approvers shows the list.' })
+    else if (!text.startsWith('/')) {
+      // a post the group reading missed: forwarded or pasted here by an approver
+      const reply = (t: string) => tg('sendMessage', { chat_id: m.chat.id, text: t })
+      const post = postText(m)
+      if (post.replace(/\s/g, '').length < 20) return reply(m.text ? 'Forward a drive post to me, or paste its text or job link, and I will read it.' : 'I can only read text and links, not photos or files. Please paste the text of the post here.')
+      const result = await readPost(m, post, `<b>a message from @${esc(m.from!.username!)}</b>`, nameOf(m.from))
+      if (result === 'nothing') return reply('I could not find a company and role in that. Paste the full text of the post.')
+      if (result === 'same') return reply('Those drives are already on MARQ, and there is nothing new to update.')
+    }
     return
   }
   if (text.startsWith('/start')) await tg('sendMessage', { chat_id: m.chat.id, text: 'Hi! I am the KLEF MARQ bot. I read drive posts in the placement group for the MARQ team — there is nothing to do here.' })
@@ -168,29 +177,50 @@ async function onGroupPost(m: Message) {
     await tg('sendMessage', { chat_id: m.from!.id, text: `✅ Daily MARQ updates will be posted in “${m.chat.title ?? 'this group'}”${threadId ? ' (this topic)' : ''}.` }).catch(() => null)
     return
   }
-  if (m.from?.is_bot && !anonymousAdmin) return
-  const links = [...(m.entities ?? []), ...(m.caption_entities ?? [])].filter(e => e.type === 'text_link' && e.url).map(e => e.url!)
-  const text = [(m.text ?? m.caption ?? '').trim(), ...links].filter(Boolean).join('\n')
-  if (text.replace(/\s/g, '').length < 20 || !(DRIVE_WORDS.test(text) || /https?:\/\//.test(text))) return
+  // every post that is not read leaves one line in the logs with the reason (no message text)
+  const skip = (reason: string) => console.info(JSON.stringify({ event: 'telegram.skipped', reason, message: m.message_id }))
+  if (m.from?.is_bot && !anonymousAdmin) return skip('sent by a bot')
+  const text = postText(m)
+  const size = text.replace(/\s/g, '').length, link = /https?:\/\//.test(text)
+  if (size < 20) return skip(text ? 'too short' : 'no text (photo, file or service message)')
+  if (!DRIVE_WORDS.test(text) && !link) return skip('does not look like a job post')
 
-  const chats = await approverChats()
-  const ids = Object.values(chats)
-  if (!ids.length) { console.warn(JSON.stringify({ event: 'telegram.noApprovers' })); return }
-  // only our groups: at least one approver must be in it, and the sender must be a group admin (or an approver)
-  const status = async (userId: number) => (await tg<{ status: string }>('getChatMember', { chat_id: m.chat.id, user_id: userId }).catch(() => null))?.status
-  const inGroup = (await Promise.all(ids.map(status))).some(s => s && !['left', 'kicked'].includes(s))
-  if (!inGroup) return
-  const admin = anonymousAdmin || (await isApprover(m.from)) || ['creator', 'administrator'].includes((await status(m.from!.id)) ?? '')
-  if (!admin) return
+  const status = async (userId: number) => (await tg<{ status: string }>('getChatMember', { chat_id: m.chat.id, user_id: userId }).catch(e => { console.warn('telegram member check failed', String(e)); return null }))?.status
+  const trusted = anonymousAdmin || (await isApprover(m.from)) || (!!m.from && ['creator', 'administrator'].includes((await status(m.from.id)) ?? ''))
+  // the group (and topic) set with /marq_here: read job posts from anyone, because an approver decides anyway and Telegram
+  // does not always let a normal-member bot see who is an admin. Short chat without a link ("anyone applied for SDE?") is left out.
+  const target = await groupTarget()
+  const ours = target?.chatId === m.chat.id && (target.threadId ?? 0) === (m.is_topic_message ? m.message_thread_id ?? 0 : 0)
+  if (!trusted && !ours) return skip('sender is not a group admin, and this is not the MARQ group/topic')
+  if (!trusted && !link && size < 80) return skip('short message from a member')
+  if (target?.chatId !== m.chat.id) {
+    // any other group: at least one approver must be in it
+    const inGroup = (await Promise.all(Object.values(await approverChats()).map(status))).some(s => s && !['left', 'kicked'].includes(s))
+    if (!inGroup) return skip('no approver in this group')
+  }
+  await readPost(m, text, `<b>${esc(m.chat.title ?? 'the group')}</b> · from ${esc(anonymousAdmin ? m.chat.title ?? 'an admin' : nameOf(m.from))}${msgLink(m) ? ` · <a href="${msgLink(m)}">open post</a>` : ''}`, anonymousAdmin ? m.chat.title ?? 'an admin' : nameOf(m.from))
+}
+
+/** Text of a post, with the links hidden behind words. */
+function postText(m: Message) {
+  const links = [...(m.entities ?? []), ...(m.caption_entities ?? [])].filter(e => e.type === 'text_link' && e.url).map(e => e.url!)
+  return [(m.text ?? m.caption ?? '').trim(), ...links].filter(Boolean).join('\n')
+}
+
+/** Read a post with AI and send the approvers the Approve / Add details / Ignore message. */
+async function readPost(m: Message, text: string, where: string, fromName: string): Promise<'sent' | 'same' | 'nothing' | 'failed' | 'duplicate'> {
+  const t0 = Date.now()
+  const log = (result: string) => console.info(JSON.stringify({ event: 'telegram.post', result, message: m.message_id, ms: Date.now() - t0 }))
+  const ids = Object.values(await approverChats())
+  if (!ids.length) { console.warn(JSON.stringify({ event: 'telegram.noApprovers' })); return 'failed' }
 
   let post
   try {
-    post = await TelegramPost.create({ chatId: m.chat.id, messageId: m.message_id, chatTitle: m.chat.title, fromId: m.from?.id, fromName: anonymousAdmin ? m.chat.title : nameOf(m.from), text: text.slice(0, 30_000) })
+    post = await TelegramPost.create({ chatId: m.chat.id, messageId: m.message_id, chatTitle: m.chat.title, fromId: m.from?.id, fromName, text: text.slice(0, 30_000) })
   } catch (e) {
-    if ((e as { code?: number }).code === 11000) return // Telegram re-sent the same message
+    if ((e as { code?: number }).code === 11000) { log('duplicate'); return 'duplicate' } // Telegram re-sent the same message
     throw e
   }
-  const where = `<b>${esc(m.chat.title ?? 'the group')}</b> · from ${esc(post.fromName ?? 'someone')}${msgLink(m) ? ` · <a href="${msgLink(m)}">open post</a>` : ''}`
   const dmAll = async (html: string, buttons?: unknown) => {
     const dms: { chatId: number; messageId: number }[] = []
     for (const id of ids) {
@@ -203,7 +233,8 @@ async function onGroupPost(m: Message) {
   if (!aiEnabled() || !(await rateLimit('telegram:ai', 60, 3600))) {
     await TelegramPost.updateOne({ _id: post._id }, { status: 'failed', note: 'AI not available' })
     await dmAll(`⚠️ A drive post in ${where} could not be read (AI not available right now). Add it on MARQ → Job Opportunities → AI import.`)
-    return
+    log('AI not available')
+    return 'failed'
   }
   // a short post with a link: read the job page too
   let source = text, single: { url: string; title: string } | undefined
@@ -217,21 +248,24 @@ async function onGroupPost(m: Message) {
 
   let items: PlanItem[], model = ''
   try {
-    const found = await findDrives(source, { single })
+    const found = await findDrives(source, { single, budgetMs: Math.max(15_000, 45_000 - (Date.now() - t0)) }) // must finish inside the 60 s limit
     model = found.model
     items = await planDrives(found.drives)
   } catch (e) {
-    if (e instanceof AiError && /No company \+ role|Paste the text/.test(e.message)) { await TelegramPost.updateOne({ _id: post._id }, { status: 'nothing', note: e.message }); return }
+    if (e instanceof AiError && /No company \+ role|Paste the text/.test(e.message)) { await TelegramPost.updateOne({ _id: post._id }, { status: 'nothing', note: e.message }); log('no drive found'); return 'nothing' }
     await TelegramPost.updateOne({ _id: post._id }, { status: 'failed', note: String((e as Error)?.message ?? e).slice(0, 300) })
     await dmAll(`⚠️ A drive post in ${where} could not be read (${esc(String((e as Error)?.message ?? 'error').slice(0, 120))}). Forward it to me again later, or use MARQ → Job Opportunities → AI import.`)
-    return
+    log('failed')
+    return 'failed'
   }
   const todo = items.filter(i => i.action !== 'same')
-  if (!todo.length) { await TelegramPost.updateOne({ _id: post._id }, { status: 'nothing', model, items, note: 'Already on MARQ, no changes' }); return }
+  if (!todo.length) { await TelegramPost.updateOne({ _id: post._id }, { status: 'nothing', model, items, note: 'Already on MARQ, no changes' }); log('already on MARQ'); return 'same' }
 
   const card = `🆕 <b>Drive post</b> in ${where}\n\n${describe(items)}`
   const dms = await dmAll(pendingText(card, items), buttons(String(post._id)))
   await TelegramPost.updateOne({ _id: post._id }, { status: 'pending', model, items, card, dms, source: source.slice(0, 45_000), single, head: `🆕 <b>Drive post</b> in ${where}` })
+  log(dms.length ? 'sent to approvers' : 'no approver could be messaged')
+  return dms.length ? 'sent' : 'failed'
 }
 
 const FIELD: Record<string, string> = { ctcText: 'package', ctc: 'CTC (LPA)', deadline: 'deadline', location: 'location', skills: 'skills', eligibility: 'eligibility', process: 'process', description: 'description', link: 'link' }

@@ -113,7 +113,7 @@ const MANY = {
 }
 
 /** Every job opening in the text (one per company + role). Only facts written in the text; blanks stay blank. */
-export async function findDrives(source: string, opts: { single?: { url: string; title: string } } = {}): Promise<{ drives: FoundDrive[]; model: string }> {
+export async function findDrives(source: string, opts: { single?: { url: string; title: string }; budgetMs?: number } = {}): Promise<{ drives: FoundDrive[]; model: string }> {
   const text = source.trim().slice(0, 30_000)
   if (text.replace(/\s/g, '').length < 15) throw new AiError('Paste the text that mentions the companies and roles.')
   const { data, model } = await aiJson<{ drives: FoundDrive[] }>(`You read text a placement officer pasted (an email, a job post, or a list/table of companies) and list EVERY job opening in it.
@@ -125,7 +125,7 @@ Strict rules:
 ${opts.single ? `- IMPORTANT: the officer shared a link to ONE job posting, titled "${opts.single.title.replace(/"/g, "'")}". Return ONLY that one job. Career pages also list other jobs (search results, "similar jobs", sidebars) — ignore all of them. The company is the employer of that job (e.g. "Google Careers" → "Google").
 ` : ''}
 TEXT:
-"""${text}"""`, MANY, { budgetMs: 55_000, perTryMs: 50_000 })
+"""${text}"""`, MANY, opts.budgetMs ? { budgetMs: opts.budgetMs, perTryMs: 25_000 } : { budgetMs: 55_000, perTryMs: 50_000 })
   const s = (v: unknown, max: number) => (typeof v === 'string' ? v.trim().slice(0, max) : '')
   const drives = (Array.isArray(data?.drives) ? data.drives : []).map(d => ({
     company: s(d.company, 120), role: s(d.role, 120), stipend: s(d.stipend, 60), ctc: s(d.ctc, 60),

@@ -14,7 +14,7 @@ Live since 27 Nov 2026 in **KLU - 2027 Marquee Enhancement Group → # General**
 ### Drive posts → MARQ
 
 ```
-Faculty (group admin) posts a drive in # General   (text, forwarded mail, or just a job link)
+Someone posts a drive in # General   (text, forwarded mail, or just a job link)
         │
         ▼
 Bot reads it silently with AI (Gemini). Nothing is posted in the group.
@@ -32,7 +32,9 @@ Each approver gets a private message:
         └─ ❌ Ignore       → nothing changes
 ```
 
-- **Who is read:** only posts from **group admins** or **approvers**. Student messages are ignored.
+- **Who is read:** in the group/topic set with `/marq_here`, job posts from **anyone** (an approver always decides). Short member messages without a link are ignored. In any other group, only posts from admins or approvers.
+- **Missed post:** an approver forwards it to @marq_ai privately (or pastes the text or link), and gets the same Approve message.
+- **Not read:** photos and PDFs without a caption.
 - **First tap wins:** when one approver taps a button, the other approver's message changes to "Approved by @…".
 - **Link-only posts:** the bot opens the link and reads that **one** job. It ignores other jobs listed on the same page.
 - **Matching:** this uses the same rules as the AI import on the Jobs page.
@@ -155,7 +157,7 @@ npx tsx scripts/telegram.ts tick morning | evening | weekly | lastcall | excel
 | Problem | Check |
 |---|---|
 | Approver gets no private messages | They must send `/start` to @marq_ai. `/approvers` shows "has not pressed Start yet" |
-| A faculty post was ignored | The sender must be a **group admin**, and the post must look like a job (or contain a link). Posts from before the bot joined are not read |
+| A faculty post was ignored | Forward it to @marq_ai privately. The reason is in the Vercel logs (kept 1 hour) as `telegram.skipped` or `telegram.post`. Photos/PDFs without text and posts from before the bot joined are not read |
 | "Couldn't open the job link" | The site blocks bots or needs a login (LinkedIn, Naukri…). Paste the job text instead |
 | `/marq_here` gives no 👍 | Only approvers (or an anonymous group admin) can use it. Run `scripts/telegram.ts info` to see webhook errors |
 | No daily posts | Check the cron-job.org job history (it should show 200 responses every 15 min). The Vercel backups still post each slot once a day. Opening `/api/cron/telegram` with the secret should return `{"done":[...]}`, not "no group set" |
