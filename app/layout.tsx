@@ -1,5 +1,6 @@
 import type { Metadata, Viewport } from 'next'
 import { Inter, Sora } from 'next/font/google'
+import { SpeedInsights } from '@vercel/speed-insights/next'
 import { Toaster } from '@/components/toast'
 import { PrintLight, themeScript } from '@/components/theme'
 import './globals.css'
@@ -28,6 +29,7 @@ export default function RootLayout({ children }: { children: React.ReactNode }) 
         <PrintLight />
         {children}
         <Toaster />
+        <SpeedInsights />
       </body>
     </html>
   )
