@@ -2,11 +2,13 @@ import 'server-only'
 
 /* ───────────── Gemini (Interactions API) ─────────────
    Plain REST, no SDK. The key lives only in the GEMINI_API_KEY environment variable (never in code or the database).
-   Models are tried in order: a busy (503/429), missing (404) or slow model falls through to the next one. */
+   Models are tried in order: a busy (503/429), missing (404) or slow model falls through to the next one.
+   Each model has its own free-tier daily limit (gemini-3-flash-preview: only 20 a day), so the backups are the
+   lite models that answer in ~10 s; 3.5/3.6/3.8-flash are left out because they hang on this key (checked Dec 2026). */
 
 const BASE = () => (process.env.GEMINI_BASE_URL ?? 'https://generativelanguage.googleapis.com').replace(/\/$/, '')
 export const aiEnabled = () => !!process.env.GEMINI_API_KEY
-const MODELS = () => (process.env.GEMINI_MODELS ?? 'gemini-3-flash-preview,gemini-3.8-flash,gemini-3.6-flash,gemini-3.5-flash').split(',').map(m => m.trim()).filter(Boolean)
+const MODELS = () => (process.env.GEMINI_MODELS ?? 'gemini-3-flash-preview,gemini-3.5-flash-lite,gemini-flash-lite-latest,gemini-3.1-flash-lite,gemini-3.7-flash,gemini-flash-latest').split(',').map(m => m.trim()).filter(Boolean)
 
 export class AiError extends Error {}
 
