@@ -71,6 +71,7 @@ All times are IST. Messages show **counts only, never names**.
 | Private chat | `@username` (one or more) | Approvers | Adds approvers; replies with the full list |
 | Private chat | `/approvers` | Approvers | Shows the list and who still needs to press Start |
 | Private chat | `/remove @username` | Approvers | Removes an approver who was added through the bot |
+| Private chat | plain words, e.g. “form filling status”, “drive status for NCR”, “placement stats” | Main approvers | The report as Excel + a short AI summary (from totals only). Add “to the group” for the form-filling reports (Answered drive status, Drive status): you get a preview with ✅ Send to group / ✏️ Change message / ❌ Cancel, and the group copy has no contact details. Other reports are private only. If the AI is busy, simple words still work and the summary is plain |
 | In the group / topic | `/marq_here` | Approvers | Sets where the scheduled posts go (bot reacts 👍). The message can be deleted afterwards |
 
 **Main approvers:** @Akhi_666 and @iSuryaPrakashh. They are set in Vercel and can't be removed from Telegram.
@@ -108,6 +109,7 @@ All times are IST. Messages show **counts only, never names**.
 | Piece | File |
 |---|---|
 | Bot logic: reading posts, approve / add details / ignore, approvers, `/marq_here` | `lib/telegram.ts` |
+| Reports on request (private and group preview) | `lib/telegram-reports.ts` |
 | Scheduled posts: morning, evening, last call, weekly, Excel | `lib/telegram-digest.ts` |
 | AI import matching and saving (shared with the Jobs page) | `lib/drive-import.ts` |
 | AI reading of text and job pages | `lib/job-ai.ts`, `lib/ai.ts` |

@@ -22,7 +22,7 @@ export const telegramEnabled = () => !!process.env.TELEGRAM_BOT_TOKEN
 type User = { id: number; is_bot?: boolean; first_name?: string; last_name?: string; username?: string }
 type Chat = { id: number; type: 'private' | 'group' | 'supergroup' | 'channel'; title?: string; username?: string }
 type Entity = { type: string; offset: number; length: number; url?: string }
-type Message = { message_id: number; message_thread_id?: number; is_topic_message?: boolean; migrate_to_chat_id?: number; from?: User; sender_chat?: Chat; chat: Chat; text?: string; caption?: string; entities?: Entity[]; caption_entities?: Entity[]; reply_to_message?: { message_id: number } }
+type Message = { message_id: number; forward_origin?: unknown; message_thread_id?: number; is_topic_message?: boolean; migrate_to_chat_id?: number; from?: User; sender_chat?: Chat; chat: Chat; text?: string; caption?: string; entities?: Entity[]; caption_entities?: Entity[]; reply_to_message?: { message_id: number } }
 type Callback = { id: string; from: User; data?: string; message?: Message }
 export type Update = { update_id: number; message?: Message; callback_query?: Callback }
 
@@ -72,6 +72,8 @@ async function approvers(): Promise<Approver[]> {
   for (const a of added) if (!out.some(o => o.key === a.name.toLowerCase())) out.push({ key: a.name.toLowerCase(), name: a.name, main: false, by: a.by })
   return out
 }
+/** Main approvers (TELEGRAM_APPROVERS) — the only ones who can ask for reports. */
+const isMain = (u?: User) => !!u?.username && (process.env.TELEGRAM_APPROVERS ?? '').split(',').map(x => x.trim().replace(/^@/, '').toLowerCase()).includes(u.username.toLowerCase())
 const isApprover = async (u?: User) => !!u?.username && (await approvers()).some(a => a.key === u.username!.toLowerCase())
 /** Approvers who have pressed Start (Telegram only lets a bot message people who did): username → chat id. */
 export async function approverChats(): Promise<Record<string, number>> {
@@ -141,10 +143,16 @@ async function onPrivate(m: Message) {
   if (await isApprover(m.from)) {
     const key = m.from!.username!.toLowerCase()
     await Setting.updateOne({ key: 'telegram:approvers' }, { $set: { [`value.${key}`]: m.chat.id } }, { upsert: true })
-    if (m.reply_to_message && text && !text.startsWith('/')) return addDetails(m)
+    if (m.reply_to_message && text && !text.startsWith('/')) {
+      if (isMain(m.from) && (await (await import('./telegram-reports')).shareChange(m.chat.id, m.from!.username!, m.reply_to_message.message_id, text))) return
+      return addDetails(m)
+    }
     if (/^\/(add|remove|approvers)\b/i.test(text) || /^(@[A-Za-z][A-Za-z0-9_]{3,31}[\s,]*)+$/.test(text)) return manageApprovers(m, text)
-    if (text.startsWith('/start')) await tg('sendMessage', { chat_id: m.chat.id, text: '✅ You are a MARQ drive approver.\n\nWhen a faculty member posts a drive in the group, I will read it and send it here. Tap Approve to put it on MARQ, or Ignore.\n\nIf a post was missed, forward it to me here (or paste its text).\n\nTo add another approver, send their @username here. /approvers shows the list.' })
+    if (text.startsWith('/start')) await tg('sendMessage', { chat_id: m.chat.id, text: `✅ You are a MARQ drive approver.\n\nWhen a faculty member posts a drive in the group, I will read it and send it here. Tap Approve to put it on MARQ, or Ignore.\n\nIf a post was missed, forward it to me here (or paste its text).${isMain(m.from) ? '\n\n📊 Reports: ask in plain words, e.g. “form filling status”, “drive status for NCR”, “placement stats”. Add “to the group” to share the form status in the group (you get a preview first).' : ''}\n\nTo add another approver, send their @username here. /approvers shows the list.` })
     else if (!text.startsWith('/')) {
+      // main approvers: plain questions are report requests (a forwarded post or a job link is still read as a drive)
+      const link = /https?:\/\//.test(text)
+      if (isMain(m.from) && !m.forward_origin && !link && text && (await (await import('./telegram-reports')).reportRequest(m.chat.id, m.from!.username!, text))) return
       // a post the group reading missed: forwarded or pasted here by an approver
       const reply = (t: string) => tg('sendMessage', { chat_id: m.chat.id, text: t })
       const post = postText(m)
@@ -292,6 +300,11 @@ function describe(items: PlanItem[]) {
 async function onButton(cq: Callback) {
   const [, act, id] = (cq.data ?? '').split(':')
   const answer = (text: string) => tg('answerCallbackQuery', { callback_query_id: cq.id, text, show_alert: text.length > 60 }).catch(() => null)
+  if (['g', 'h', 'x'].includes(act)) {
+    // a report preview for the group: only main approvers
+    if (!isMain(cq.from) || !/^[a-f0-9]{12}$/.test(id ?? '')) return answer('Only the main MARQ approvers can do this.')
+    try { return answer(await (await import('./telegram-reports')).shareButton(cq.from.id, cq.from.username!, act, id)) } catch (e) { console.error('telegram share failed', e); return answer('Sending failed — please try again in a minute.') }
+  }
   if (!['a', 'i', 'e'].includes(act) || !/^[a-f0-9]{24}$/.test(id ?? '')) return answer('Unknown button.')
   if (!(await isApprover(cq.from))) return answer('Only the MARQ approvers can do this.')
   if (act === 'e') {
