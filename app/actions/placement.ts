@@ -7,7 +7,7 @@ import { aiEnabled, AiError } from '@/lib/ai'
 import { draftJob, findDrives, readJobPage } from '@/lib/job-ai'
 import { applyDrives, planDrives, type PlanItem } from '@/lib/drive-import'
 import { attempt, date, Invalid, link, list, need, num, OID, oid, oneOf, str, type State } from '@/lib/form'
-import { appKey, DRIVE_CHOICES, driveChoice, driveLocked, EDIT_MINUTES, LOCK_MESSAGE, OFFERED } from '@/lib/placement'
+import { appKey, changeKind, DRIVE_CHOICES, driveChoice, driveLocked, EDIT_MINUTES, LOCK_MESSAGE, OFFERED } from '@/lib/placement'
 import { getStatuses } from '@/lib/settings'
 import { notifyStudents, notifyUsers } from '@/lib/notify'
 import { Application, Company, Job, Role, Student, User } from '@/models'
@@ -172,9 +172,10 @@ export async function setApplicationStatus(_: State, fd: FormData): Promise<Stat
     const remarks = str(fd, 'remarks', 1000)
     const before = await Application.findOne({ _id: id, student }).lean()
     if (!before) throw new Invalid('Application not found.')
-    if (me.student && driveLocked(before)) throw new Invalid(LOCK_MESSAGE)
+    const kind = me.student ? changeKind(before, status) : 'free'
+    if (!kind) throw new Invalid(LOCK_MESSAGE)
     if (before.status === status && !remarks) throw new Invalid('Choose a different status or add a remark.')
-    await Application.updateOne({ _id: before._id }, { $set: { status }, $push: { history: entry(me, before.status, status, remarks) } })
+    await Application.updateOne({ _id: before._id }, { $set: { status, ...(kind === 'correction' ? { correctedAt: new Date() } : {}) }, $push: { history: entry(me, before.status, status, remarks) } })
     await audit(me, 'applications', 'application.status', before._id, { status: before.status }, { status, remarks })
     if (me.student && before.job && (await Job.exists({ _id: before.job, archivedAt: { $ne: null } }))) await alertArchivedDriveUpdate(before, before.status, status)
     if (!me.student) await notifyStudents([before.student], { title: `${before.company}: ${status}`, body: remarks, link: '/me/applications' })
@@ -199,21 +200,23 @@ export async function setDriveStatus(_: State, fd: FormData): Promise<State> {
     const key = appKey(job.company.name, job.role)
     const existing = await Application.findOne({ student: me.student, $or: [{ job: job._id }, { key }] }).lean()
     const choice = driveChoice(status)!
-    if (existing && driveLocked(existing)) throw new Invalid(LOCK_MESSAGE)
+    const kind = existing ? changeKind(existing, status) : 'free'
+    if (!kind) throw new Invalid(LOCK_MESSAGE)
     if ((status === 'Accepted' || status === 'Declined') && !OFFERED.includes(existing?.status ?? '')) throw new Invalid('You can only accept or decline after an offer.')
     const newOffer = status === 'Offered' && !OFFERED.includes(existing?.status ?? '') // an offer already on record (incl. accepted/declined) is not reported again
     if (newOffer && str(fd, 'confirmOffer', 5) !== 'yes') throw new Invalid('Please confirm that you received an offer.')
     const remarks = newOffer ? ['Student confirmed: offer received', note].filter(Boolean).join(' — ') : note
     let appId: Types.ObjectId
-    // the 10-minute window starts at the first save and does not stretch with later edits
-    const editUntil = existing?.editUntil && +existing.editUntil > Date.now() ? existing.editUntil : new Date(Date.now() + EDIT_MINUTES * 60_000)
+    // the 10-minute window starts at the first save and does not stretch with later edits; a forward move after it opens a
+    // new one; a correction (the once-a-day step back) does not open a window, or it could be repeated without limit
+    const editUntil = kind === 'correction' ? existing!.editUntil! : existing?.editUntil && +existing.editUntil > Date.now() ? existing.editUntil : new Date(Date.now() + EDIT_MINUTES * 60_000)
     if (!existing) {
       const created = await Application.create({ editUntil, student: me.student, job: job._id, company: job.company.name, role: job.role, key, link: job.link, appliedOn: status === 'Not Applied' ? undefined : new Date(), source: 'MARQ', status, remarks, history: [entry(me, null, status, remarks)] })
       appId = created._id
     } else if (existing.status !== status || note) {
       await Application.updateOne(
         { _id: existing._id },
-        { $set: { status, editUntil, ...(existing.job ? {} : { job: job._id }), ...(!existing.appliedOn && status !== 'Not Applied' ? { appliedOn: new Date() } : {}) }, $unset: { nudgedAt: 1 }, $push: { history: entry(me, existing.status, status, remarks) } },
+        { $set: { status, editUntil, ...(kind === 'correction' ? { correctedAt: new Date() } : {}), ...(existing.job ? {} : { job: job._id }), ...(!existing.appliedOn && status !== 'Not Applied' ? { appliedOn: new Date() } : {}) }, $unset: { nudgedAt: 1 }, $push: { history: entry(me, existing.status, status, remarks) } },
       )
       appId = existing._id
     } else return { ok: 'No change.' }
@@ -228,8 +231,8 @@ export async function setDriveStatus(_: State, fd: FormData): Promise<State> {
     revalidatePath('/me/jobs')
     revalidatePath('/me/applications')
     revalidatePath('/me')
-    const ok = newOffer ? '🎉 Congratulations! Your offer is recorded — the placement team will verify it with you.' : `Saved: ${choice.summary}.`
-    return { ok, data: { status, summary: choice.summary, editUntil: editUntil.toISOString() } }
+    const ok = newOffer ? '🎉 Congratulations! Your offer is recorded — the placement team will verify it with you.' : `Saved: ${choice.summary}.${kind === 'correction' ? ' (That was today’s correction for this drive.)' : ''}`
+    return { ok, data: { status, summary: choice.summary, editUntil: new Date(editUntil).toISOString(), correctedAt: kind === 'correction' ? new Date().toISOString() : undefined } }
   })
 }
 

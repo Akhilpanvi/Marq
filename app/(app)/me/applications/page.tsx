@@ -3,7 +3,7 @@ import { Plus } from 'lucide-react'
 import { requireStudent } from '@/lib/auth'
 import { appMetrics } from '@/lib/app-metrics'
 import { getStatuses } from '@/lib/settings'
-import { driveLocked, LOCK_MESSAGE, statusTone } from '@/lib/placement'
+import { changeKind, driveLocked, statusTone } from '@/lib/placement'
 import { day } from '@/lib/format'
 import { OID } from '@/lib/form'
 import { Application } from '@/models'
@@ -48,10 +48,13 @@ export default async function MyApplications({ searchParams }: { searchParams: P
             <>
               <Card title={`${selected.company} · ${selected.role}`} action={driveLocked(selected) ? null : <Modal label="Edit details" title="Edit application" className="btn-ghost py-1 text-xs" wide><ApplicationForm a={selected} statuses={statuses} /></Modal>}>
                 {driveLocked(selected) ? (
-                  <p className="mb-1 flex items-start gap-1.5 rounded-lg border border-line bg-subtle/50 p-3 text-sm"><span aria-hidden>🔒</span><span><b>{selected.status}</b> — {LOCK_MESSAGE}</span></p>
+                  <>
+                    <p className="mb-3 text-sm text-muted">You can update your progress any time, and correct an earlier answer once a day.</p>
+                    {statuses.some(s => s !== selected.status && changeKind(selected, s)) ? <StatusForm id={String(selected._id)} current={selected.status} statuses={[selected.status, ...statuses.filter(s => s !== selected.status && changeKind(selected, s))]} /> : <p className="text-sm">🔒 You corrected this today. You can change it again tomorrow, or contact the Director or the IRP admin.</p>}
+                  </>
                 ) : (
                   <>
-                    <p className="mb-3 text-sm text-muted">Update the status as you progress. Previous statuses are never overwritten.{selected.job ? ' Company drives can be changed for 10 minutes after you save them; then they lock.' : ''}</p>
+                    <p className="mb-3 text-sm text-muted">Update the status as you progress. Previous statuses are never overwritten.{selected.job ? ' Company drives can be changed for 10 minutes after you save them; after that you can always move them forward, and correct them once a day.' : ''}</p>
                     <StatusForm id={String(selected._id)} current={selected.status} statuses={statuses} />
                   </>
                 )}

@@ -3,7 +3,7 @@ import Link from 'next/link'
 import { usePathname } from 'next/navigation'
 import {
   BarChart3, Bell, BookOpen, Code2, Inbox, MessageSquareHeart, KeyRound, Medal, Briefcase, Building2, CalendarCheck, ClipboardCheck, ClipboardList, FileText, Gauge,
-  Eye, GraduationCap, LayoutDashboard, Megaphone, MessagesSquare, Settings, ShieldCheck, ScrollText, Trophy, UserCog, UserRound, Users,
+  Eye, GraduationCap, Sparkles, LayoutDashboard, Megaphone, MessagesSquare, Settings, ShieldCheck, ScrollText, Trophy, UserCog, UserRound, Users,
 } from 'lucide-react'
 import { hasPerm, type Perm } from '@/lib/rbac'
 
@@ -36,6 +36,7 @@ const ADMIN: { group: string; items: Item[] }[] = [
       { href: '/jobs', label: 'Job Opportunities', icon: Briefcase, perm: 'jobs.view' },
       { href: '/applications', label: 'Applications', icon: ClipboardList, perm: 'applications.view' },
       { href: '/placement', label: 'Placement Analytics', icon: Trophy, perm: 'applications.view' },
+      { href: '/assistant', label: 'AI Assistant', icon: Sparkles, perm: 'applications.edit' },
     ],
   },
   {

@@ -80,10 +80,32 @@ export const isWaiting = (status?: string | null) => WAITING_STATUSES.includes(s
 export const daysSince = (d?: Date | string | null) => (d ? Math.floor((Date.now() - +new Date(d)) / 86_400_000) : 0)
 
 /* ───────────── Edit window ─────────────
-   After a student saves a drive status they can still change it for EDIT_MINUTES. Then it is locked:
-   only the Director or the IRP admin (staff) can change it, or reopen it for another window. */
+   After a student saves a drive status they can change it freely for EDIT_MINUTES. After that, earlier answers are
+   locked, but the student can always move FORWARD (applied → test → interview → HR → offer, or "not selected" at the
+   stage they reached), because progress is news, not a correction. Going back (a correction) is allowed once a day;
+   after that only the Director or the IRP admin can change it. */
 export const EDIT_MINUTES = 10
-export const LOCK_MESSAGE = 'This status is locked. To change it, contact the Director or the IRP admin.'
+export const LOCK_MESSAGE = 'You have already corrected a drive status today. You can still move it forward (test → interview → offer), correct it again tomorrow, or ask the Director or the IRP admin.'
+const STAGE: Record<string, number> = {
+  'Not Applied': 0, Applied: 1, 'Applied - No Response': 1, 'Written Test Scheduled': 1.5, 'Written Test Completed': 2, 'Written Test Rejected': 2.5,
+  'Technical Interview Scheduled': 3, 'Technical Interview Completed': 3.2, 'Technical Round Rejected': 3.5,
+  'HR Interview Scheduled': 3.8, 'HR Interview Completed': 4, 'HR Rejected': 4.5, Offered: 5, Accepted: 6, Declined: 6, Withdrawn: 7,
+}
+const istDay = (d: Date | string | number) => new Date(+new Date(d) + 5.5 * 3600_000).toISOString().slice(0, 10)
+/** Has the student already used today's correction on this drive? (IST calendar day) */
+export const correctedToday = (a: { correctedAt?: Date | string | null }, now = Date.now()) => !!a.correctedAt && istDay(a.correctedAt) === istDay(now)
+/** What a student may do to this drive status now: change freely (edit window), only move forward, or also correct it once today. */
+export function changeKind(a: { job?: unknown; editUntil?: Date | string | null; correctedAt?: Date | string | null; status?: string | null }, to: string, now = Date.now()): 'free' | 'forward' | 'correction' | null {
+  if (!driveLocked(a, now)) return 'free'
+  if (movesForward(a.status, to)) return 'forward'
+  return correctedToday(a, now) ? null : 'correction'
+}
+/** Is `to` real progress after `from`? A final answer (not selected, accepted, declined, withdrawn) has no next step. */
+export function movesForward(from?: string | null, to?: string | null) {
+  if (!from || !to || [...CLOSED].includes(from)) return false
+  if (to === 'Withdrawn') return from !== 'Not Applied'
+  return STAGE[from] != null && STAGE[to] != null && STAGE[to] > STAGE[from]
+}
 /** Drive applications (linked to a published job) lock once their edit window has passed. Older answers with no window yet are still open. */
 export const driveLocked = (a: { job?: unknown; editUntil?: Date | string | null }, now = Date.now()) =>
   !!a.job && !!a.editUntil && now > +new Date(a.editUntil)

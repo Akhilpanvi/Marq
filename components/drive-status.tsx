@@ -3,11 +3,11 @@ import { useEffect, useRef, useState, useTransition } from 'react'
 import { useRouter } from 'next/navigation'
 import { CheckCircle2, X } from 'lucide-react'
 import { setDriveStatus } from '@/app/actions/placement'
-import { DRIVE_GROUPS, EDIT_MINUTES, NUDGE_DAYS, OFFERED, daysSince, driveChoice, driveChoicesFor, isWaiting } from '@/lib/placement'
+import { DRIVE_GROUPS, EDIT_MINUTES, NUDGE_DAYS, OFFERED, correctedToday, daysSince, driveChoice, driveChoicesFor, isWaiting, movesForward } from '@/lib/placement'
 import { toast } from './toast'
 
 type Hist = { to?: string; at?: string; remarks?: string }
-type Props = { job: string; company: string; role: string; status?: string; updatedAt?: string; editUntil?: string; history?: Hist[] }
+type Props = { job: string; company: string; role: string; status?: string; updatedAt?: string; editUntil?: string; correctedAt?: string; history?: Hist[] }
 
 const ago = (n: number) => (n <= 0 ? 'today' : n === 1 ? 'yesterday' : `${n} days ago`)
 const dm = (d?: string) => (d ? new Date(d).toLocaleDateString('en-GB', { day: '2-digit', month: 'short' }) : '')
@@ -20,7 +20,7 @@ const NEXT: Record<string, string> = {
   none: 'No problem.',
 }
 
-export function DriveStatus({ job, company, role, status, updatedAt, editUntil: until, history = [] }: Props) {
+export function DriveStatus({ job, company, role, status, updatedAt, editUntil: until, correctedAt: corrected, history = [] }: Props) {
   const router = useRouter()
   const ref = useRef<HTMLDialogElement>(null)
   const [step, setStep] = useState<'choose' | 'review' | 'done'>('choose')
@@ -32,7 +32,9 @@ export function DriveStatus({ job, company, role, status, updatedAt, editUntil: 
   const [pending, start] = useTransition()
   const [editUntil, setEditUntil] = useState(until)
   const [now, setNow] = useState(() => Date.now())
+  const [correctedAt, setCorrectedAt] = useState(corrected)
   useEffect(() => setEditUntil(until), [until])
+  useEffect(() => setCorrectedAt(corrected), [corrected])
   // tick while a window is open so the card locks by itself when the time runs out
   useEffect(() => {
     if (!editUntil || Date.now() > +new Date(editUntil)) return
@@ -45,15 +47,19 @@ export function DriveStatus({ job, company, role, status, updatedAt, editUntil: 
   const cur = driveChoice(status)
   const days = daysSince(updatedAt)
   const nudge = isWaiting(status) && days >= NUDGE_DAYS
-  const LOCK = 'Locked. To change it, contact the Director or the IRP admin.'
-  const choices = driveChoicesFor(status)
+  // after the edit window: forward moves (new news) any time, plus one correction of an earlier answer a day
+  const canCorrect = locked && !correctedToday({ correctedAt }, now)
+  const choices = locked && !canCorrect ? driveChoicesFor(status).filter(c => movesForward(status, c.value)) : driveChoicesFor(status)
+  const canMove = !locked || choices.length > 0
+  const LOCK = canCorrect ? 'You can update your progress any time, and correct an earlier answer once a day.' : canMove ? 'You corrected this today. You can still update your progress; to correct it again, wait until tomorrow or contact the Director or the IRP admin.' : 'You corrected this today. You can change it again tomorrow, or contact the Director or the IRP admin.'
+  const isCorrection = locked && !!pick && pick !== status && !movesForward(status, pick)
   const chosen = driveChoice(pick)
   const same = !!pick && pick === status && !note.trim()
   // The double-check is only for a new offer; adding a note to an offer already on record needs no re-confirmation.
   const isOffer = pick === 'Offered' && !OFFERED.includes(status ?? '')
 
   const open = () => {
-    setStep('choose'); setPick(status); setNote(''); setConfirm(false); setError(''); setResult('')
+    setStep('choose'); setPick(locked ? undefined : status); setNote(''); setConfirm(false); setError(''); setResult('')
     ref.current?.showModal()
     requestAnimationFrame(() => ref.current?.querySelector<HTMLElement>('[role=radio][tabindex="0"]')?.focus())
   }
@@ -71,8 +77,9 @@ export function DriveStatus({ job, company, role, status, updatedAt, editUntil: 
     const r = await setDriveStatus(null, fd)
     if (r?.error) { setError(r.error); toast(r.error, 'error'); return }
     setResult(r?.ok ?? 'Saved')
-    const eu = (r?.data as { editUntil?: string } | undefined)?.editUntil
-    if (eu) { setEditUntil(eu); setNow(Date.now()) }
+    const d = r?.data as { editUntil?: string; correctedAt?: string } | undefined
+    if (d?.editUntil) { setEditUntil(d.editUntil); setNow(Date.now()) }
+    if (d?.correctedAt) setCorrectedAt(d.correctedAt)
     toast(r?.ok ?? 'Saved')
     setStep('done')
   })
@@ -109,13 +116,13 @@ export function DriveStatus({ job, company, role, status, updatedAt, editUntil: 
         ) : (
           <span className="inline-flex items-center rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-1.5 text-sm font-medium text-amber-800 dark:text-amber-300">Not answered yet</span>
         )}
-        {!locked && <button type="button" data-testid="drive-status-open" onClick={open} className={`${cur ? 'btn-outline' : 'btn-primary'} min-h-11`}>{cur ? 'Update my status' : 'Set my status'}</button>}
+        {canMove && <button type="button" data-testid="drive-status-open" onClick={open} className={`${cur ? 'btn-outline' : 'btn-primary'} min-h-11`}>{!cur ? 'Set my status' : locked ? 'Update my progress' : 'Update my status'}</button>}
         {!locked && minsLeft > 0 && <span data-testid="drive-window" className="text-xs text-muted">You can change this for {minsLeft} more minute{minsLeft === 1 ? '' : 's'}.</span>}
       </div>
-      {locked && <p data-testid="drive-locked" className="flex items-start gap-1.5 text-sm text-muted"><span aria-hidden>🔒</span><span>{LOCK}</span></p>}
+      {locked && <p data-testid="drive-locked" className="flex items-start gap-1.5 text-sm text-muted"><span aria-hidden>{canCorrect ? 'ℹ️' : '🔒'}</span><span>{LOCK}</span></p>}
       {locked && nudge && (
         <div data-testid="drive-nudge" className="rounded-lg border border-amber-500/30 bg-amber-500/10 px-3 py-2 text-sm">
-          Heard anything from <b>{company}</b>? You’ve been waiting {days} days — contact the Director or the IRP admin and they will update it for you.
+          Heard anything from <b>{company}</b>? You’ve been waiting {days} days — tap <b>Update my progress</b> if anything changed.
         </div>
       )}
 
@@ -198,7 +205,9 @@ export function DriveStatus({ job, company, role, status, updatedAt, editUntil: 
                 </div>
               )}
               {isOffer && note.trim() && <p className="text-xs text-muted">Note: “{note.trim()}”</p>}
-              <p className="text-xs text-muted">After you save, you can change this for {EDIT_MINUTES} minutes. Then it is locked — to change it later, contact the Director or the IRP admin.</p>
+              {isCorrection
+                ? <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">This goes back from your earlier answer, so it uses <b>today’s one correction</b> for {company}. You can still move it forward any time.</p>
+                : <p className="text-xs text-muted">After you save, you can change this for {EDIT_MINUTES} minutes. After that you can always move it forward, and correct it once a day.</p>}
               {error && <p role="alert" className="rounded-lg border border-red-500/30 bg-red-500/10 p-2.5 text-sm text-red-700 dark:text-red-300">{error}</p>}
               <div className="flex justify-between gap-2">
                 <button type="button" className="btn-outline min-h-11" disabled={pending} onClick={() => setStep('choose')}>Back</button>
@@ -212,7 +221,7 @@ export function DriveStatus({ job, company, role, status, updatedAt, editUntil: 
               <CheckCircle2 className="mx-auto size-10 text-emerald-500" aria-hidden />
               <p className="text-sm">{result}</p>
               <p className="text-sm text-muted"><b>What happens next:</b> {NEXT[chosen?.group === 'decision' ? chosen.value : (chosen?.group ?? 'none')]}</p>
-              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">Made a mistake? You can change it for the next <b>{EDIT_MINUTES} minutes</b>. After that it is locked — contact the Director or the IRP admin.</p>
+              <p className="rounded-lg border border-amber-500/30 bg-amber-500/10 p-2.5 text-sm">Made a mistake? You can change it for the next <b>{EDIT_MINUTES} minutes</b>. After that you can always move it forward, and correct it once a day.</p>
               <button type="button" data-testid="drive-done" className="btn-primary min-h-11" onClick={done}>Done</button>
             </div>
           )}

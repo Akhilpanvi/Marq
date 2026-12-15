@@ -33,7 +33,7 @@ export default async function ApplicationPage({ params }: { params: Promise<{ id
             {a.job && (
               <p className="mb-3 flex flex-wrap items-center gap-2 text-sm text-muted">
                 <span aria-hidden>{driveLocked(a) ? '🔒' : '✏️'}</span>
-                <span>{driveLocked(a) ? 'Locked for the student (their edit window has ended).' : a.editUntil ? `The student can still change this until ${new Date(a.editUntil).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}.` : 'Opened for the student.'}</span>
+                <span>{driveLocked(a) ? 'Edit window ended: the student can move it forward any time and correct it once a day.' : a.editUntil ? `The student can still change this until ${new Date(a.editUntil).toLocaleTimeString('en-IN', { hour: '2-digit', minute: '2-digit', timeZone: 'Asia/Kolkata' })}.` : 'Opened for the student.'}</span>
                 {can(me, 'applications.edit') && driveLocked(a) && <ActionButton action={reopenDriveStatus} fields={{ id: String(a._id) }} className="btn-outline py-1 text-xs" confirm={`Let the student change this again for ${EDIT_MINUTES} minutes?`}>Reopen for {EDIT_MINUTES} min</ActionButton>}
               </p>
             )}

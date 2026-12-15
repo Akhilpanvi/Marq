@@ -45,6 +45,8 @@ async function overall(drives: Drive[]) {
 const pkg = (d: Drive) => d.ctcText || (d.ctc ? `${d.ctc} LPA` : '')
 const cta = () => `<i>${pick(['Update your status', 'Set your status (takes 30 seconds)', 'Answer each drive on MARQ'])}:</i> ${appUrl()}/me/jobs`
 
+/** Evening line: progress can always be updated (forward any time, one correction a day). */
+const PROGRESS = '<i>Any progress today — online test, interview, offer? Update it on MARQ. Made a mistake earlier? You can correct each drive once a day.</i>'
 const company = (d: Drive) => esc(d.company?.name ?? '')
 const deadlineLine = (d: Drive) => [pkg(d) && esc(pkg(d)), d.deadline && `Apply by <b>${fmtDay(d.deadline)}</b> (${leftText(d.deadline)})`].filter(Boolean).join(' · ')
 const names = (ds: Drive[]) => [...new Set(ds.map(d => d.company?.name ?? ''))].map(esc).join(', ')
@@ -115,6 +117,7 @@ export async function eveningPost(): Promise<{ text: string; excel: boolean } | 
         ...blocks,
         upd.length ? `<b><u>Also updated today</u></b>\n${upd.map(u => `• <b>${company(u.d)}</b> — <i>${esc(u.d.role)}</i>: ${u.notes.join(' · ')}`).join('\n')}` : '',
         `<i>Set your status for ${names(fresh)}:</i> ${appUrl()}/me/jobs`,
+        PROGRESS,
       ].filter(Boolean).join('\n\n'),
       excel: false,
     }
@@ -130,6 +133,7 @@ export async function eveningPost(): Promise<{ text: string; excel: boolean } | 
       `<b><u>Still pending</u></b>\n${pending.slice(0, 10).map((d, i) => `${i + 1}. <b>${company(d)}</b> — <i>${esc(d.role)}</i>\n   <i>Yet to answer</i> <b><u>${count(d._id).waiting}</u></b>${d.deadline && daysLeft(d.deadline) >= 0 ? ` · ${leftText(d.deadline)} (${fmtDay(d.deadline)})` : ''}${updNote(d) ? `\n   <i>Updated today:</i> ${updNote(d)}` : ''}`).join('\n')}${pending.length > 10 ? `\n… and ${pending.length - 10} more` : ''}`,
       `<b><u>Overall</u></b>\n<b>${o.all}</b> of <b>${o.students}</b> students have answered every drive.`,
       `<i>Update your status:</i> ${appUrl()}/me/jobs`,
+      PROGRESS,
     ].join('\n\n'),
     excel: true,
   }

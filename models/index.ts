@@ -335,7 +335,8 @@ const applicationSchema = new Schema(
     link: String,
     appliedOn: Date,
     nudgedAt: Date,
-    editUntil: Date, // students may change a drive status until this time (10 min after their first save); afterwards only staff can // last "any news?" reminder sent to the student
+    editUntil: Date, // students may change a drive status freely until this time (10 min after their first save); afterwards: forward moves any time, one correction a day
+    correctedAt: Date, // when the student last used their once-a-day correction (going back from an earlier answer) // last "any news?" reminder sent to the student
     source: { type: String, default: 'MARQ' },
     status: { type: String, required: true, index: true },
     remarks: String,
